@@ -1,0 +1,14 @@
+{
+  "name": "founder-os-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test \"test/*.test.js\"",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": { "jose": "^6.0.0" },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}
