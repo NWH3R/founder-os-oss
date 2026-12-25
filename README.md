@@ -1,7 +1,8 @@
 # Founder OS
 
 A private, local business command centre: revenue and expenses, MRR, tasks, milestones, goals, decisions, weekly
-reviews and a small CRM. No account, no cloud, no dependencies. Optionally runs on Cloudflare (see below).
+reviews, a small CRM, and live figures from your own app and the services you use. No account, no cloud, no
+dependencies. Optionally runs on Cloudflare (see below).
 
 **Status: early, single-user, unaudited.** There is no login. It is safe only on `127.0.0.1` or behind an
 authenticating proxy such as Cloudflare Access. It is not an accounting or tax system. MIT licensed: see
@@ -30,6 +31,14 @@ npm test                 # app and storage
 cd worker; npm install; npm test   # Cloudflare Worker (mocked D1 and Access)
 ```
 
+## Appearance
+
+The interface uses translucent "glass" surfaces over a background. Use **Background** in the sidebar to upload your
+own image (any common image type, up to 30 MB). It is resized in your browser and kept in that browser's storage
+only: it is not sent to the server, saved in the database or included in exports, so each device or browser
+has its own. **Reset** returns to the default. Panels are made more opaque and the image is dimmed or lightened to
+keep text readable. If your system asks for reduced transparency, the surfaces become solid.
+
 ## Your data
 
 - Stored in `data\founder-os\founder.db`, in the folder **beside** this application folder (for example:
@@ -41,7 +50,8 @@ cd worker; npm install; npm test   # Cloudflare Worker (mocked D1 and Access)
   records, and only then delete the original.
 - A daily copy is made in `backups\` at start-up (30 kept). These are on the same disk: also use
   **Backup and export → Download JSON** and keep that file somewhere else.
-- Not encrypted. Anyone using your Windows account can read it.
+- Your records are not encrypted. Anyone using your Windows account can read them. Keys of connected services are
+  encrypted in the database with `secret.key`, a file beside it (see `docs/integrations.md`).
 
 ## How the numbers work
 
@@ -64,6 +74,11 @@ brings them together.
 - **Money**: monthly and one-off deal values are kept apart, never added together. The weighted forecast uses the
   deal's own probability, or the stage default (lead 10%, qualified 25%, proposal 50%, negotiation 75%). These
   defaults are guesses, not measured win rates. A won deal does not create MRR or revenue; enter those yourself.
+- **Moving deals**: drag a deal card to another stage with the mouse or a pen. While dragging, **Won** and **Lost**
+  drop zones appear at the bottom (a deal moved there gets today's close date if it has none). On touch screens,
+  drag the grip (the dots) on the card. Every card also has a stage drop-down, which is the keyboard route.
+- **Search**: press Ctrl+K (Cmd+K on a Mac) or use *Search* in the sidebar to find any company, contact, deal, task,
+  business or activity by name or email, move with the arrow keys and press Enter to open it.
 - **Contacts**: one email per contact (case-insensitive). *Outreach = do not contact* marks someone who opted out.
   Deleting a contact also deletes the activities logged against them (for erasure requests); deleting a company
   keeps its contacts and deals and clears the link.
@@ -71,11 +86,24 @@ brings them together.
   Outreach, Note (comma or semicolon separated). Unknown company names are created, existing emails are skipped, and
   one invalid row cancels the whole import. A backup is saved first.
 - The older **Pipeline** module is a plain prospect list and is unchanged. It is separate from Deals.
-- No email sending or syncing: nothing leaves this computer. Email and phone are stored as plain text.
+- No email sending or syncing. Nothing leaves this computer unless you connect a service under *Integrations*. Email
+  and phone are stored as plain text.
+
+## Your app and integrations
+
+- **Live**: who is using your app now, users, sign-ups, revenue and recent events, plus figures from connected
+  services. *Connect your app* gives you a prompt for Claude Code, Codex, Cursor or another tool. It builds a private,
+  read-only endpoint in your app; you then enter its address and key.
+- **Integrations**: 30 services to read figures from (Stripe, Polar, PostHog, Plausible, Clerk, GitHub, Vercel, Sentry,
+  HubSpot, Cal.com and others), 14 places to send events to (Zapier, Make, n8n, Pipedream, IFTTT, Slack, Discord,
+  Telegram, Teams and others), and keys that let other tools add records.
+
+The services were tested with simulated answers, not with real accounts. Details, limits and the request formats are
+in `docs/integrations.md`.
 
 ## Cloudflare
 
-The app can also run as a Cloudflare Worker with D1 behind Cloudflare Access: see `docs/cloudflare.md`. It is not
+The app can also run as a Cloudflare Worker with D1 behind Cloudflare Access: see `docs/cloudflare.md`. It is
 tested with simulated services and on the local Workers runtime, not against a live Cloudflare account by this
 project's tests. The local version is unchanged.
 
@@ -93,5 +121,6 @@ authentication first.
 ## Extending
 
 `public/schema.js` defines every module: add a field there and the database column, form, table and export
-follow. Calculations are in `public/metrics.js`, storage in `src/db.js`, routes in `src/app.js`.
+follow. Calculations are in `public/metrics.js`, storage in `src/db.js`, routes in `src/app.js`. To add a service,
+describe it in `public/integrations.js` and write its request in `src/connectors.js`.
 Renaming or changing the type of an existing field needs a manual migration.

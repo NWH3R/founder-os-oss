@@ -61,6 +61,7 @@ const sign = (claims = {}, { key = privateKey, kid = "k1", iss = TEAM, aud = AUD
   new SignJWT({ email: "owner@example.test", ...claims }).setProtectedHeader({ alg: "RS256", kid }).setSubject("user-1").setIssuer(iss).setAudience(aud).setIssuedAt().setExpirationTime(exp).sign(key);
 
 let env;
+let pending = [];
 beforeEach(() => {
   env = { DB: fakeD1(), ASSETS: assets, TEAM_DOMAIN: TEAM, POLICY_AUD: AUD };
 });
@@ -72,7 +73,7 @@ const call = async (path, { method = "GET", body, token, origin, headers = {}, b
       headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(token ? { "cf-access-jwt-assertion": token } : {}), ...(origin ? { origin } : {}), ...headers },
     }),
     env,
-    {},
+    { waitUntil: (work) => pending.push(work) },
     keys,
   );
 
@@ -164,5 +165,43 @@ describe("app through the Worker", () => {
     const token = await sign();
     assert.equal((await call("/src/db.js", { token })).status, 404);
     assert.equal((await call("/", { token })).headers.get("cache-control"), "no-store");
+  });
+});
+
+describe("connections on the Worker", () => {
+  const origin = "https://founder.example.test";
+  const newKey = async () => (await (await call("/api/integrations/key", { method: "POST", body: { name: "Zapier" }, token: await sign(), origin })).json()).key;
+  const send = (path, key, options = {}) => call(path, { method: "POST", body: { type: "contact", name: "Ada" }, headers: { authorization: `Bearer ${key}` }, ...options });
+  test("an incoming key opens /api/in without a sign-in, and nothing else", async () => {
+    const key = await newKey();
+    assert.equal((await send("/api/in", key)).status, 201);
+    assert.equal((await send("/api/in", `fos_in_${"0".repeat(64)}`)).status, 401);
+    assert.equal((await call("/api/in", { method: "POST", body: { type: "contact", name: "x" } })).status, 401);
+    for (const path of ["/api/contacts", "/api/import", "/api/integrations", "/api/integrations/key", "/api/in/", "//api/in", "/api/in/../contacts"]) assert.equal((await send(path, key)).status, 403, path);
+    for (const path of ["/api/in", "/api/state", "/"]) assert.equal((await call(path, { headers: { authorization: `Bearer ${key}` } })).status, 403, path);
+    assert.equal((await (await call("/api/state", { token: await sign() })).json()).data.contacts.length, 1);
+  });
+  test("/api/in stays closed until Access is configured", async () => {
+    const key = await newKey();
+    delete env.POLICY_AUD;
+    assert.equal((await send("/api/in", key)).status, 503);
+  });
+  test("keys are not stored without SECRETS_KEY, and the hourly job then does nothing", async () => {
+    const res = await call("/api/integrations", { method: "POST", body: { kind: "stripe", fields: { key: "rk_test" } }, token: await sign(), origin });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /SECRETS_KEY/);
+    await worker.scheduled({}, env, { waitUntil: () => assert.fail("nothing to do") });
+  });
+  test("a malformed SECRETS_KEY switches connections off, not the app", async () => {
+    env.SECRETS_KEY = "too-short";
+    assert.equal((await call("/api/state", { token: await sign() })).status, 200);
+    assert.equal((await (await call("/api/integrations", { token: await sign() })).json()).ready, false);
+  });
+  test("with SECRETS_KEY the hourly job runs", async () => {
+    env.SECRETS_KEY = Buffer.alloc(32, 1).toString("base64");
+    const work = [];
+    await worker.scheduled({}, env, { waitUntil: (p) => work.push(p) });
+    await Promise.all(work);
+    assert.equal(work.length, 1);
   });
 });

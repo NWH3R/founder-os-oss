@@ -13,6 +13,8 @@
       "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
     }
   ],
+  "triggers": { "crons": ["17 * * * *"] },
+  // SECRETS_KEY (32 random bytes in base64) encrypts the keys of connected services: `wrangler secret put SECRETS_KEY`.
   // TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and POLICY_AUD (the Access application's AUD tag)
   // are set in the dashboard or with `wrangler secret put`. Without them the Worker serves nothing.
   "observability": { "enabled": false }

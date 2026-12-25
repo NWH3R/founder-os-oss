@@ -5,7 +5,10 @@ Founder OS has not been independently audited. It has no login of its own.
 - **Local use:** the server binds to `127.0.0.1` and rejects foreign `Host` and `Origin` headers. Anyone who can
   use your computer account can read the database file, which is not encrypted.
 - **Cloudflare use:** the Worker verifies a Cloudflare Access token on every request and serves nothing until
-  `TEAM_DOMAIN` and `POLICY_AUD` are set. See `docs/cloudflare.md`.
+  `TEAM_DOMAIN` and `POLICY_AUD` are set. The one exception is `POST /api/in`, which needs an incoming key instead and
+  can only add or update records. See `docs/cloudflare.md`.
+- **Connected services:** keys are encrypted in the database, and the encryption key is kept outside it. Anyone who can
+  use your computer account can still use them. See `docs/integrations.md`.
 - Do not expose the local server on a network or through a tunnel without an authenticating layer in front.
 
 ## Reporting a vulnerability

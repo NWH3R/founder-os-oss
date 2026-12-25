@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { handle, MAX_BODY, securityHeaders } from "./app.js";
 import { ValidationError } from "./db.js";
+import { createVault, seedDemoIntegration, syncAll } from "./integrations.js";
 import { openDb } from "./node-db.js";
 import { seedDemo, seedStarter } from "./seed.js";
 
@@ -21,7 +23,7 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function createApp(db, { demo = false, backup = () => {} } = {}) {
+export function createApp(db, { demo = false, backup = () => {}, ...connections } = {}) {
   return createServer(async (req, res) => {
     const send = (status, body, type, headers = {}) => {
       res.writeHead(status, { "content-type": `${type}; charset=utf-8`, ...securityHeaders, ...headers });
@@ -39,9 +41,10 @@ export function createApp(db, { demo = false, backup = () => {} } = {}) {
         origin: req.headers.origin,
         trusted: `http://${host}`,
         contentType: req.headers["content-type"],
+        authorization: req.headers.authorization,
         body: () => (body ??= readBody(req)),
       },
-      { db, asset, demo, backup },
+      { db, asset, demo, backup, ...connections },
     );
     send(result.status, result.body, result.type, result.headers);
   });
@@ -62,6 +65,7 @@ async function main() {
   const fresh = !existsSync(file);
   const db = await openDb(file);
   if (fresh) await (demo ? seedDemo : seedStarter)(db);
+  if (demo && !(await db.all("SELECT id FROM integrations")).length) await seedDemoIntegration(db); // also for older demo databases
 
   const backup = (label) => {
     if (demo) return;
@@ -74,8 +78,16 @@ async function main() {
     unlinkSync(join(backups, old)); // keep 30 daily backups
   }
 
+  // Encrypts the keys of connected services. It is not in the database, so a copied backup does not reveal them.
+  const keyFile = join(dataDir, "secret.key");
+  if (!existsSync(keyFile)) writeFileSync(keyFile, randomBytes(32).toString("base64"), { mode: 0o600 });
+  const vault = await createVault(readFileSync(keyFile, "utf8").trim());
+  const syncNow = () => syncAll({ db, demo, vault, net: fetch }).catch(console.error);
+  syncNow();
+  setInterval(syncNow, 3_600_000).unref();
+
   const port = Number(process.env.PORT) || (demo ? 4401 : 4400);
-  createApp(db, { demo, backup }).listen(port, "127.0.0.1", () => {
+  createApp(db, { demo, backup, vault }).listen(port, "127.0.0.1", () => {
     console.log(`Founder OS${demo ? " (DEMO DATA)" : ""}: http://localhost:${port}\nData: ${file}`);
   });
 }

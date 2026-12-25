@@ -88,6 +88,17 @@ describe("storage", () => {
     await assert.rejects(() => save(db, "subscriptions", { customer: "c", monthly: 1, start_date: "2026-02-01", end_date: "2026-01-01" }));
     db.close();
   });
+  test("restoring keeps the date a record was created", async () => {
+    const db = await openDb(":memory:");
+    await save(db, "ideas", { name: "Old", status: entities.ideas.fields.find((x) => x.name === "status").options[0] });
+    await db.run("UPDATE ideas SET created_at = '2020-01-02 03:04:05'");
+    const dump = await exportAll(db);
+    await importAll(db, JSON.parse(JSON.stringify(dump)));
+    assert.equal((await list(db, "ideas"))[0].created_at, "2020-01-02 03:04:05");
+    dump.data.ideas[0].created_at = "nonsense";
+    await importAll(db, dump);
+    assert.match((await list(db, "ideas"))[0].created_at, /^20\d\d-/);
+  });
   test("export and restore round-trip, atomically", async () => {
     const db = await openDb(":memory:");
     await seedDemo(db, "2026-12-13");

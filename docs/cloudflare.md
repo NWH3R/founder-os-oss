@@ -40,7 +40,10 @@ npx wrangler d1 create founder-os --jurisdiction=eu
 4. Copy the Access application's **Audience (AUD) tag** and your team domain
    (`https://<team>.cloudflareaccess.com`). Set them on the Worker (dashboard variables, or
    `npx wrangler secret put TEAM_DOMAIN` / `POLICY_AUD` / `ALLOWED_EMAILS`).
-5. Open the Worker URL, sign in, then move your data: in the **local** app use *Backup and export → Download
+5. To use integrations, set the key that encrypts stored service keys:
+   `node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx wrangler secret put SECRETS_KEY`.
+   Without it, everything else works but services cannot be connected. If you replace it later, connect them again.
+6. Open the Worker URL, sign in, then move your data: in the **local** app use *Backup and export → Download
    JSON*; in the **cloud** app use *Backup and export → Restore*. Check the numbers match before you rely on it.
 
 ## Operating notes
@@ -53,4 +56,11 @@ npx wrangler d1 create founder-os --jurisdiction=eu
   only for requests addressed to localhost. Never put that variable in `wrangler.jsonc` or the dashboard.
 - **Queries per request:** the free plan limits queries per Worker invocation; schema setup, exports and imports use
   D1 batches, which count as one query.
+- **Integrations:** an hourly job (`triggers` in `wrangler.jsonc`) records the daily figures. With many connections it
+  can reach the free plan's limit on requests per run; the rest update when you open *Live*. Connections and keys are
+  not part of the JSON export, so add them again on the cloud copy.
+- **Zapier, Make and other tools sending to Founder OS:** they call `POST /api/in`, but Access stops them first. In
+  Zero Trust, add a second self-hosted application for the same hostname with the path `api/in` and a policy with the
+  action *Bypass* for *Everyone*. The Worker still checks the incoming key itself, and admits that one path only. This
+  step has not been tested against real Cloudflare Access.
 - **Not covered:** custom domains, DNS and email alerts.

@@ -16,6 +16,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export class ValidationError extends Error {}
 
+/** Connections to other services. Not in `entities`, so exports, imports and CSV files never touch stored keys. */
+const integrationTables = [
+  `CREATE TABLE IF NOT EXISTS integrations (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), kind TEXT NOT NULL, name TEXT NOT NULL, business_id INTEGER,
+    config TEXT NOT NULL DEFAULT '{}', secret TEXT, events TEXT NOT NULL DEFAULT '[]', metrics TEXT NOT NULL DEFAULT '[]', last_at TEXT, last_ok INTEGER, last_error TEXT)`,
+  "CREATE TABLE IF NOT EXISTS integration_days (integration_id INTEGER NOT NULL, day TEXT NOT NULL, figures TEXT NOT NULL, PRIMARY KEY (integration_id, day))",
+];
+
 /** Creates missing tables, columns and indexes. Three queries at most, however many tables there are. */
 export async function ensureSchema(db) {
   const tables = Object.entries(entities);
@@ -25,6 +32,7 @@ export async function ensureSchema(db) {
       `CREATE TABLE IF NOT EXISTS ${name} (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), ${columns(def).join(", ")})`,
       [],
     ]),
+    ...integrationTables.map((sql) => [sql, []]),
   ]);
   const info = await db.batch(tables.map(([name]) => [`PRAGMA table_info(${name})`, []]));
   const missing = [];
@@ -115,6 +123,7 @@ export async function exportAll(db) {
   return { app: "founder-os", version: 1, exportedAt: new Date().toISOString(), data: Object.fromEntries(names.map((n, i) => [n, rows[i]])) };
 }
 
+const STAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/; // how SQLite writes created_at
 /** Replace everything with a previous export. All or nothing: nothing is written unless every record is valid. */
 export async function importAll(db, dump) {
   if (dump?.app !== "founder-os" || dump.version !== 1 || !dump.data) throw new ValidationError("Not a Founder OS export.");
@@ -124,7 +133,8 @@ export async function importAll(db, dump) {
     for (const record of dump.data[n] ?? []) {
       const row = validate(n, record);
       if (!Number.isSafeInteger(record.id)) throw new ValidationError("Record without an id.");
-      inserts.push([insertSql(n, ["id", ...Object.keys(row)]), [record.id, ...Object.values(row)]]);
+      const kept = { id: record.id, ...(STAMP.test(record.created_at) ? { created_at: record.created_at } : {}), ...row };
+      inserts.push([insertSql(n, Object.keys(kept)), Object.values(kept)]);
     }
   }
   try {

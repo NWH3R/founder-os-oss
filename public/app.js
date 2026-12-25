@@ -1,43 +1,34 @@
 import { entities } from "/schema.js";
 import { parseCsv } from "/csv.js";
-import { daysBetween, followUps, goalCurrent, goingQuiet, isOpen, lastTouch, monthly, mrr, parseMoney, pipeline, totals } from "/metrics.js";
+import { integrationsView, liveView } from "/connect.js";
+import { daysBetween, followUps, goalCurrent, goingQuiet, isOpen, lastTouch, monthly, mrr, parseMoney, pipeline, stageProbability, totals } from "/metrics.js";
+import { $, api, avatar, empty, h, header, money, panel, plural, stat, table } from "/ui.js";
 
-const $ = (id) => document.getElementById(id);
 let data;
 let filter = 0; // business id, 0 = all
 let search = "";
+let shown = null; // the page whose entrance has played
 let importNote = ""; // shown once on the contacts page after a CSV import
-
-/** DOM builder. Text is always inserted as text, never as HTML. */
-function h(tag, props = {}, ...children) {
-  const svg = ["svg", "rect", "line", "text", "title", "g"].includes(tag);
-  const el = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
-  for (const [k, v] of Object.entries(props ?? {})) {
-    if (v === false || v === undefined || v === null) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-}
 
 const now = new Date();
 const today = new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
-const money = (cents) => eur.format((cents ?? 0) / 100);
 const businessName = (id) => data.businesses.find((b) => b.id === id)?.name ?? "";
 const labelOf = (table, id) => data[table].find((r) => r.id === id)?.[entities[table].display] ?? "";
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const ring = (pct) => {
+  const c = 2 * Math.PI * 9;
+  return h("svg", { class: "ring", viewBox: "0 0 24 24", role: "img", "aria-label": `${pct}% probability` },
+    h("circle", { class: "track", cx: 12, cy: 12, r: 9 }),
+    h("circle", { class: "arc", cx: 12, cy: 12, r: 9, "stroke-dasharray": `${(pct / 100) * c} ${c}`, transform: "rotate(-90 12 12)" }));
+};
 const contactName = (id) => labelOf("contacts", id);
+/** Amounts for a stat tile: the figure large, the unit small, monthly and one-off on separate lines. */
+const dealAmounts = (v) => {
+  const parts = [v.monthly && h("span", { class: "amt" }, money(v.monthly), h("small", {}, "/mo")), v.oneOff && h("span", { class: "amt" }, money(v.oneOff), h("small", {}, " one-off"))].filter(Boolean);
+  return parts.length ? parts : money(0);
+};
 const dealMoney = (v) => [v.monthly && `${money(v.monthly)}/month`, v.oneOff && `${money(v.oneOff)} one-off`].filter(Boolean).join(" + ") || money(0);
 const payload = (record) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== "id" && k !== "created_at"));
 
-async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error ?? "Request failed");
-  return json;
-}
 async function load() {
   const state = await api("GET", "/api/state");
   data = state.data;
@@ -48,14 +39,6 @@ const businessFilter = () =>
   h("select", { "aria-label": "Filter by business", onchange: (e) => { filter = Number(e.target.value); render(); } },
     h("option", { value: 0 }, "All businesses"),
     data.businesses.map((b) => h("option", { value: b.id, selected: b.id === filter }, b.name)));
-
-const header = (title, ...actions) => h("div", { class: "head" }, h("h1", {}, title), h("div", { class: "actions" }, actions));
-const stat = (label, value, hint, tone) =>
-  h("div", { class: "stat" }, h("div", { class: "label" }, label), h("div", { class: `value ${tone ?? ""}` }, value), h("div", { class: "hint" }, hint ?? ""));
-const panel = (title, ...body) => h("section", { class: "panel" }, h("h2", {}, title), body);
-const empty = (text) => h("p", { class: "empty" }, text);
-const table = (heads, rows) =>
-  h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", { class: x.num && "num" }, x.label ?? x)))), h("tbody", {}, rows)));
 
 function chart(series) {
   const max = Math.max(1, ...series.flatMap((m) => [m.revenue, m.expenses]));
@@ -237,18 +220,103 @@ async function update(name, record, changes) {
   }
 }
 
+/** Drag a deal card to another stage. A ghost copy follows the pointer 1:1, then glides onto the real card. */
+function enableDrag(board) {
+  board.addEventListener("pointerdown", (e) => {
+    const card = e.target.closest?.(".card[data-deal]");
+    if (!card || e.button !== 0 || e.target.closest("button,select,a")) return;
+    if (e.pointerType === "touch" && !e.target.closest(".grip")) return; // touch scrolls unless it grabs the handle
+    if (e.pointerType === "mouse") e.preventDefault();
+    const id = Number(card.dataset.deal);
+    const deal = data.deals.find((d) => d.id === id);
+    const origin = card.getBoundingClientRect();
+    const grab = { x: e.clientX, y: e.clientY };
+    let ghost = null;
+    let dock = null;
+    let over = null;
+    const setOver = (target) => {
+      if (target === over) return;
+      over?.classList.remove("over");
+      target?.classList.add("over");
+      over = target;
+    };
+    const move = (m) => {
+      const dx = m.clientX - grab.x;
+      const dy = m.clientY - grab.y;
+      if (!ghost) {
+        if (Math.hypot(dx, dy) < 6) return;
+        ghost = card.cloneNode(true);
+        ghost.classList.add("ghost");
+        ghost.removeAttribute("data-deal");
+        Object.assign(ghost.style, { left: `${origin.left}px`, top: `${origin.top}px`, width: `${origin.width}px` });
+        dock = h("div", { class: "dock", "aria-hidden": "true" }, ["won", "lost"].map((s) => h("div", { class: "drop", "data-stage": s }, s === "won" ? "Won" : "Lost")));
+        document.body.append(ghost, dock);
+        card.classList.add("lifted");
+        board.classList.add("is-dragging");
+      }
+      ghost.style.transform = `translate(${dx}px, ${dy}px) scale(1.03) rotate(${Math.max(-2, Math.min(2, dx / 150))}deg)`;
+      setOver(document.elementsFromPoint(m.clientX, m.clientY).find((n) => n.dataset?.stage) ?? null);
+    };
+    const end = async (u) => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", end);
+      removeEventListener("pointercancel", end);
+      if (!ghost) return;
+      const stage = u.type === "pointerup" ? over?.dataset.stage : undefined;
+      setOver(null);
+      dock.remove();
+      board.classList.remove("is-dragging");
+      const land = (el) => {
+        const to = el.getBoundingClientRect();
+        const from = ghost.style.transform;
+        el.style.opacity = "0";
+        ghost.animate([{ transform: from }, { transform: `translate(${to.left - origin.left}px, ${to.top - origin.top}px)` }], { duration: 340, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" })
+          .finished.finally(() => { ghost.remove(); el.style.opacity = ""; });
+      };
+      if (stage && stage !== deal.stage) {
+        await update("deals", deal, { stage, ...(["won", "lost"].includes(stage) && !deal.close_date ? { close_date: today } : {}) });
+        const moved = document.querySelector(`.card[data-deal="${id}"]`);
+        if (moved) return land(moved);
+        ghost.remove();
+      } else {
+        card.classList.remove("lifted");
+        land(card);
+      }
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", end);
+    addEventListener("pointercancel", end);
+  });
+}
+
 function crm() {
   const id = filter || undefined;
   const p = pipeline(data.deals, today, id);
   const deals = inFilter(data.deals);
-  const card = (d) => h("div", { class: "card" },
-    openRecord("deals", d, d.title),
-    h("div", { class: "hint" }, [labelOf("companies", d.company_id), d.value ? `${money(d.value)} ${d.billing === "monthly" ? "/month" : "one-off"}` : ""].filter(Boolean).join(" · ")),
-    h("div", { class: "hint" }, `${d.probability ?? ""}${d.probability === null ? "" : "% · "}${d.close_date ? `close ${d.close_date}` : "no close date"}`),
-    h("select", { "aria-label": `Stage of ${d.title}`, onchange: (e) => update("deals", d, { stage: e.target.value }) },
-      ["lead", "qualified", "proposal", "negotiation", "won", "lost"].map((x) => h("option", { value: x, selected: x === d.stage }, x))));
+  const card = (d) => {
+    const company = labelOf("companies", d.company_id);
+    const pct = d.probability ?? stageProbability[d.stage];
+    return h("div", { class: "card", "data-deal": d.id },
+      h("div", { class: "card-top" },
+        avatar(company || d.title),
+        h("div", { class: "card-title" }, openRecord("deals", d, d.title), h("div", { class: "hint" }, company || "No company")),
+        h("span", { class: "grip", "aria-hidden": "true" }, "\u22EE\u22EE")),
+      h("div", { class: "card-value" }, d.value ? `${money(d.value)}${d.billing === "monthly" ? "/mo" : ""}` : "No value yet"),
+      h("div", { class: "card-meta" }, ring(pct), h("span", { class: "hint" }, `${pct}% \u00B7 ${d.close_date ? `close ${d.close_date}` : "no close date"}`)),
+      h("select", { class: "move", "aria-label": `Stage of ${d.title}`, onchange: (e) => update("deals", d, { stage: e.target.value }) },
+        ["lead", "qualified", "proposal", "negotiation", "won", "lost"].map((x) => h("option", { value: x, selected: x === d.stage }, x))));
+  };
   const quiet = goingQuiet(inFilter(data.deals), data.activities, today);
   const due = followUps(data.activities, today);
+  const board = h("section", { class: "board", "aria-label": "Deals by stage" }, stages.map((stage) => {
+    const column = deals.filter((d) => d.stage === stage);
+    const total = pipeline(column, today).total;
+    return h("div", { class: "column", "data-stage": stage },
+      h("div", { class: "lane-head" }, h("span", { class: "dot" }), h("h2", {}, stage), h("span", { class: "count" }, String(column.length))),
+      column.length ? h("div", { class: "lane-total" }, dealMoney(total)) : null,
+      column.length ? column.map(card) : h("p", { class: "empty" }, "Drop a deal here"));
+  }));
+  enableDrag(board);
   return [
     header("CRM", businessFilter(),
       h("button", { type: "button", class: "quiet", onclick: () => edit("contacts") }, "New contact"),
@@ -256,20 +324,19 @@ function crm() {
       h("button", { type: "button", onclick: () => edit("deals", null, { business_id: filter || null }) }, "New deal")),
     h("div", { class: "stats" },
       stat("Open deals", String(p.openCount), `Pipeline ${dealMoney(p.total)}`),
-      stat("Weighted forecast", dealMoney(p.weighted), "Probability × value"),
-      stat("Won this year", dealMoney(p.wonThisYear), `${plural(p.wonThisYear.count, "deal")}, by close date`),
+      stat("Weighted forecast", dealAmounts(p.weighted), "Probability \u00D7 value"),
+      stat("Won this year", dealAmounts(p.wonThisYear), `${plural(p.wonThisYear.count, "deal")}, by close date`),
       stat("Win rate", p.winRate === null ? "n/a" : `${p.winRate}%`, p.closed ? `${plural(p.closed, "closed deal")}, all time` : "No closed deals yet")),
-    panel(`Follow-ups due (${due.length})`, due.length ? h("ul", { class: "list" }, due.map((a) => h("li", {},
-      h("span", { class: "tag" }, a.kind), openRecord("activities", a, a.summary), h("span", { class: "hint" }, contactName(a.contact_id)),
-      h("span", { class: "hint bad" }, a.date), h("button", { type: "button", class: "quiet", onclick: () => update("activities", a, { status: "done" }) }, "Done")))) : empty("Nothing due. Add a planned activity to a deal or contact.")),
-    h("section", { class: "board", "aria-label": "Deals by stage" }, stages.map((stage) => {
-      const column = deals.filter((d) => d.stage === stage);
-      return h("div", { class: "column" }, h("h2", {}, `${stage} (${column.length})`), column.length ? column.map(card) : h("p", { class: "empty" }, "None"));
-    })),
-    panel("Going quiet", quiet.length ? h("ul", { class: "list" }, quiet.slice(0, 8).map(({ deal, quiet: days }) => h("li", {},
-      openRecord("deals", deal, deal.title), h("span", { class: "hint" }, days === null ? "never contacted" : `${plural(days, "day")} since last contact`)))) : empty("Every open deal had contact in the last 14 days.")),
-    panel("Closed", deals.filter((d) => !isOpen(d)).length ? h("ul", { class: "list" }, deals.filter((d) => !isOpen(d)).slice(0, 8).map((d) => h("li", {},
-      h("span", { class: "tag" }, d.stage), openRecord("deals", d, d.title), h("span", { class: "hint" }, d.stage === "lost" ? (d.lost_reason ?? "") : d.close_date ?? "")))) : empty("No closed deals yet.")),
+    board,
+    h("div", { class: "grid" },
+      panel(`Follow-ups due (${due.length})`, due.length ? h("ul", { class: "list" }, due.map((a) => h("li", {},
+        avatar(contactName(a.contact_id) || a.summary),
+        h("div", { class: "li-main" }, openRecord("activities", a, a.summary), h("div", { class: "hint" }, [a.kind, contactName(a.contact_id)].filter(Boolean).join(" \u00B7 "))),
+        h("span", { class: "hint bad" }, a.date), h("button", { type: "button", class: "quiet", onclick: () => update("activities", a, { status: "done" }) }, "Done")))) : empty("Nothing due. Add a planned activity to a deal or contact.")),
+      panel("Going quiet", quiet.length ? h("ul", { class: "list" }, quiet.slice(0, 8).map(({ deal, quiet: days }) => h("li", {},
+        avatar(labelOf("companies", deal.company_id) || deal.title), openRecord("deals", deal, deal.title), h("span", { class: "hint" }, days === null ? "never contacted" : `${plural(days, "day")} since last contact`)))) : empty("Every open deal had contact in the last 14 days.")),
+      panel("Closed", deals.filter((d) => !isOpen(d)).length ? h("ul", { class: "list" }, deals.filter((d) => !isOpen(d)).slice(0, 8).map((d) => h("li", {},
+        h("span", { class: `tag ${d.stage}` }, d.stage), openRecord("deals", d, d.title), h("span", { class: "hint" }, d.stage === "lost" ? (d.lost_reason ?? "") : d.close_date ?? "")))) : empty("No closed deals yet."))),
   ];
 }
 
@@ -317,7 +384,7 @@ function moduleView(name) {
             fields.map((f, i) => {
               const text = cellValue(f, r[f.name]);
               return h("td", { class: f.type === "money" || f.type === "int" ? "num" : undefined },
-                i === 0 ? h("button", { class: "row", type: "button", onclick: () => edit(name, r) }, text || "(open)") : f.type === "select" ? h("span", { class: "tag" }, text) : text);
+                i === 0 ? h("span", { class: "namecell" }, (name === "contacts" || name === "companies") && avatar(text), h("button", { class: "row", type: "button", onclick: () => edit(name, r) }, text || "(open)")) : f.type === "select" ? h("span", { class: "tag" }, text) : text);
             }),
             (extraColumns[name] ?? []).map((x) => h("td", { class: x.plain ? undefined : "num" }, x.cell(r))))))
       : empty(search ? "No matches." : `No records yet. Add your first ${def.one}.`));
@@ -364,7 +431,7 @@ function dataView() {
 }
 
 const pages = [
-  ["dashboard", "Dashboard"], ["crm", "CRM"], ["companies"], ["contacts"], ["deals"], ["activities"], ["businesses"], ["transactions"], ["subscriptions"], ["pnl", "Profit and loss"], ["goals"],
+  ["dashboard", "Dashboard"], ["crm", "CRM"], ["live", "Live"], ["integrations", "Integrations"], ["companies"], ["contacts"], ["deals"], ["activities"], ["businesses"], ["transactions"], ["subscriptions"], ["pnl", "Profit and loss"], ["goals"],
   ["milestones"], ["tasks"], ["ideas"], ["leads"], ["decisions"], ["reviews"], ["data", "Backup and export"],
 ];
 const route = () => {
@@ -376,10 +443,19 @@ function render() {
   const current = route();
   $("nav").replaceChildren(...pages.map(([id, label]) =>
     h("a", { href: `#${id}`, "aria-current": id === current ? "page" : undefined }, label ?? entities[id].title)));
-  const view = current === "dashboard" ? dashboard() : current === "crm" ? crm() : current === "pnl" ? profitAndLoss() : current === "data" ? dataView() : moduleView(current);
-  $("view").replaceChildren(...view.flat(Infinity).filter(Boolean));
+  const view = current === "dashboard" ? dashboard() : current === "crm" ? crm() : current === "pnl" ? profitAndLoss() : current === "data" ? dataView() : current === "live" ? liveView(shared) : current === "integrations" ? integrationsView(shared) : moduleView(current);
+  const root = $("view");
+  root.classList.remove("enter");
+  root.replaceChildren(...view.flat(Infinity).filter(Boolean));
+  if (current !== shown) { // one entrance per page change, never on a refresh after an edit
+    shown = current;
+    void root.offsetWidth;
+    root.classList.add("enter");
+  }
   document.querySelector("nav [aria-current]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
 }
+/** What the connection pages need from this one. */
+const shared = { get data() { return data; }, edit, render: () => render(), refresh: () => refresh() };
 async function refresh() {
   await load();
   render();
@@ -396,7 +472,104 @@ function toggleTheme() {
   applyTheme(next);
 }
 
+/** Background image: resized in the browser and kept in this browser's storage only (not in the database or exports). */
+const WALLPAPER = "wallpaper";
+const JPEG_URL = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+function applyWallpaper() {
+  const url = localStorage.getItem(WALLPAPER);
+  const valid = url && JPEG_URL.test(url);
+  if (valid) document.documentElement.style.setProperty("--wallpaper", `url("${url}")`);
+  else document.documentElement.style.removeProperty("--wallpaper");
+  $("bg-reset").hidden = !valid;
+}
+async function chooseWallpaper(file) {
+  const note = $("bg-note");
+  try {
+    if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
+    if (file.size > 30e6) throw new Error("That image is over 30 MB.");
+    const bitmap = await createImageBitmap(file).catch(() => { throw new Error("Could not read that image."); });
+    for (const [longest, quality] of [[2400, 0.85], [1600, 0.75], [1000, 0.7]]) {
+      const scale = Math.min(1, longest / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      try {
+        localStorage.setItem(WALLPAPER, canvas.toDataURL("image/jpeg", quality));
+        note.textContent = "Background saved on this device.";
+        return applyWallpaper();
+      } catch { /* storage full: try a smaller copy */ }
+    }
+    throw new Error("Browser storage is full. Try a smaller image.");
+  } catch (e) {
+    note.textContent = e.message;
+  }
+}
+$("bg-pick").addEventListener("click", () => $("bg-file").click());
+$("bg-file").addEventListener("change", (e) => {
+  const [file] = e.target.files;
+  e.target.value = "";
+  if (file) chooseWallpaper(file);
+});
+$("bg-reset").addEventListener("click", () => {
+  localStorage.removeItem(WALLPAPER);
+  $("bg-note").textContent = "Background reset.";
+  applyWallpaper();
+});
+applyWallpaper();
+
 applyTheme(localStorage.getItem("theme"));
 $("theme").addEventListener("click", toggleTheme);
+/** Spotlight-style search over everything (Ctrl or Cmd + K). Opens instantly: it is a keyboard action, so nothing animates. */
+const searchable = { companies: "name", contacts: "name", deals: "title", tasks: "title", businesses: "name", activities: "summary" };
+let spotPick = 0;
+let spotRows = [];
+function spotDraw() {
+  const q = $("spot-q").value.trim().toLowerCase();
+  spotRows = q ? Object.entries(searchable).flatMap(([t, key]) => data[t]
+    .filter((r) => `${r[key] ?? ""} ${r.email ?? ""}`.toLowerCase().includes(q))
+    .map((r) => ({ t, r, text: r[key] ?? "" }))).slice(0, 12) : [];
+  spotPick = Math.min(spotPick, Math.max(0, spotRows.length - 1));
+  $("spot-list").replaceChildren(...(q && !spotRows.length ? [h("li", { class: "empty" }, "Nothing found.")] : spotRows.map((x, i) =>
+    h("li", { role: "option", "aria-selected": String(i === spotPick), onclick: () => spotOpen(x) }, avatar(x.text), h("span", {}, x.text || "(untitled)"), h("span", { class: "tag" }, entities[x.t].one)))));
+}
+function spotOpen(x) {
+  $("spot").close();
+  edit(x.t, x.r);
+}
+function spotShow() {
+  $("spot-q").value = "";
+  spotPick = 0;
+  spotDraw();
+  $("spot").showModal();
+  $("spot-q").focus();
+}
+$("spot-open").addEventListener("click", spotShow);
+$("spot-q").addEventListener("input", () => { spotPick = 0; spotDraw(); });
+$("spot-q").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    spotPick = (spotPick + (e.key === "ArrowDown" ? 1 : -1) + spotRows.length) % (spotRows.length || 1);
+    spotDraw();
+    $("spot-list").children[spotPick]?.scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter" && spotRows[spotPick]) {
+    e.preventDefault(); // otherwise this Enter lands in the edit form that opens next and submits it
+    spotOpen(spotRows[spotPick]);
+  }
+});
+$("spot").addEventListener("click", (e) => { if (e.target === $("spot")) $("spot").close(); });
+addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (data && !$("spot").open && !$("dialog").open) spotShow();
+  }
+});
+$("spot-open").querySelector("kbd").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "\u2318K" : "Ctrl K";
+
+// A closed dialog keeps nothing: it may have shown or held a key.
+$("dialog").addEventListener("close", () => { if (!$("dialog").open) $("dialog").replaceChildren(); });
 addEventListener("hashchange", () => { search = ""; render(); });
 refresh().catch((e) => $("view").replaceChildren(h("p", { class: "bad" }, e.message)));
