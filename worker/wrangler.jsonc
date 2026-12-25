@@ -9,7 +9,7 @@
     {
       "binding": "DB",
       "database_name": "founder-os",
-      // Create yours with `npx wrangler d1 create founder-os --jurisdiction=eu` and paste its id here.
+      // Created with `wrangler d1 create founder-os --jurisdiction=eu`.
       "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
     }
   ],

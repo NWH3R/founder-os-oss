@@ -2,33 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Founder OS</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <aside>
-    <div class="brand">Founder OS</div>
-    <nav id="nav" aria-label="Modules"></nav>
-    <button id="spot-open" class="quiet spot-open" type="button" aria-label="Search everything">Search <kbd></kbd></button>
-    <div class="bg">
-      <button id="bg-pick" class="quiet" type="button" aria-label="Change background image">Background</button>
-      <button id="bg-reset" class="quiet" type="button" aria-label="Reset background image" hidden>Reset</button>
-      <input id="bg-file" type="file" accept="image/*" hidden>
-      <p id="bg-note" class="hint" role="status"></p>
-    </div>
-    <button id="theme" class="quiet" type="button">Theme</button>
-  </aside>
-  <main>
-    <div id="banner" class="banner" hidden>DEMONSTRATION DATA. Every company and figure here is fictional.</div>
-    <div id="view" aria-live="polite"></div>
-  </main>
-  <dialog id="dialog"></dialog>
-  <dialog id="spot" class="spot" aria-label="Search everything">
-    <input id="spot-q" type="search" placeholder="Search companies, contacts, deals, tasks" aria-label="Search everything" autocomplete="off">
-    <ul id="spot-list" role="listbox" class="spot-list"></ul>
-  </dialog>
+  <p id="demo" hidden>Demonstration data. Everything here is fictional.</p>
+  <aside id="nav" popover aria-label="Founder OS"></aside>
+  <section id="list" aria-labelledby="title" aria-busy="true"><div id="head"></div><div id="rows"></div></section>
+  <main id="page"></main>
+  <nav id="tabs" aria-label="Main"></nav>
+  <div id="say" role="status"></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="spot" aria-label="Search everything"></dialog>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

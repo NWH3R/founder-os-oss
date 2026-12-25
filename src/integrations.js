@@ -1,7 +1,7 @@
 import { destinations, eventTypes, sources } from "../public/integrations.js";
 import { parseMoney } from "../public/metrics.js";
 import { entities } from "../public/schema.js";
-import { checkUrl, ConnectError, deliver, fetchSource, isEvent, sha256 } from "./connectors.js";
+import { checkUrl, ConnectError, deliver, fetchSource, isEvent, runAction, sha256 } from "./connectors.js";
 import { save, ValidationError } from "./db.js";
 
 /*
@@ -50,11 +50,13 @@ const secretsOf = async (ctx, row) => ({ ...JSON.parse(row.config), ...(row.secr
 
 /** Everything about the connections except the keys. */
 export async function listIntegrations(ctx) {
-  const [rows, points] = await ctx.db.batch([
+  const [rows, points, changes] = await ctx.db.batch([
     ["SELECT id, created_at, kind, name, business_id, config, events, last_at, last_ok, last_error, metrics FROM integrations ORDER BY id", []],
     ["SELECT integration_id, day, figures FROM integration_days WHERE day >= ? ORDER BY day", [new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)]],
+    ["SELECT integration_id, at, action, person_id, ok, message FROM integration_actions ORDER BY id DESC LIMIT 100", []],
   ]);
   return {
+    changes,
     ready: Boolean(ctx.vault),
     items: rows.map((r) => ({
       ...r, config: JSON.parse(r.config), events: JSON.parse(r.events), metrics: JSON.parse(r.metrics),
@@ -106,6 +108,10 @@ async function record(db, id, snapshot) {
 const fail = (db, id, error) => db.run("UPDATE integrations SET last_at = ?, last_ok = 0, last_error = ? WHERE id = ?", [new Date().toISOString(), error, id]);
 const reason = (e) => (e instanceof ConnectError ? e.message : "Something unexpected went wrong.");
 
+const sameKey = (secrets) => {
+  if (secrets.manage_key && secrets.manage_key === secrets.key) throw new ValidationError("Use a different key for managing than for reading.");
+};
+
 /** Adds a connection. A source must answer correctly before it is saved. */
 export async function connect(ctx, input) {
   notInDemo(ctx);
@@ -113,8 +119,13 @@ export async function connect(ctx, input) {
   if (!definition(kind)) throw new ValidationError("Unknown integration.");
   need(ctx);
   const { config, secrets } = readFields(kind, input.fields);
+  if (kind === "app") {
+    sameKey(secrets);
+    const twin = (await ctx.db.all("SELECT name, config FROM integrations WHERE kind = 'app'")).find((r) => JSON.parse(r.config).url === config.url);
+    if (twin) throw new ValidationError(`This address is already connected as ${twin.name}.`);
+    if (secrets.manage_key) config.manage = true; // visible, so the page knows without opening the key
+  }
   const events = eventsOf(kind, input.events);
-  const name = nameOf(input.name, definition(kind).name);
   const business = await businessOf(ctx.db, input.business_id);
   let snapshot;
   try {
@@ -124,28 +135,39 @@ export async function connect(ctx, input) {
     if (e instanceof ConnectError) throw new ValidationError(e.message);
     throw e;
   }
+  const name = nameOf(input.name, snapshot?.app || definition(kind).name);
   const { lastInsertRowid: id } = await ctx.db.run("INSERT INTO integrations (kind, name, business_id, config, secret, events) VALUES (?, ?, ?, ?, ?, ?)",
     [kind, name, business, JSON.stringify(config), Object.keys(secrets).length ? await ctx.vault.seal(secrets) : null, JSON.stringify(events)]);
   if (snapshot) await record(ctx.db, id, snapshot);
   return { id, ...snapshot };
 }
 
-/** The name, business and events can change. A new address or key means a new connection, so a key never goes to a new address. */
+/**
+ * The name, business and events can change, and an app can get a management key for the address it already has.
+ * A new address means a new connection, so a key never goes to a new address.
+ */
 export async function changeIntegration(ctx, id, input) {
   const row = await one(ctx.db, id);
   await ctx.db.run("UPDATE integrations SET name = ?, business_id = ?, events = ? WHERE id = ?",
     [nameOf(input?.name, row.name), await businessOf(ctx.db, input?.business_id), JSON.stringify(eventsOf(row.kind, input?.events)), id]);
+  if (row.kind !== "app" || !input?.fields?.manage_key) return;
+  notInDemo(ctx);
+  need(ctx);
+  const { key } = await ctx.vault.open(row.secret);
+  const { config, secrets } = readFields("app", { url: JSON.parse(row.config).url, key, manage_key: input.fields.manage_key });
+  sameKey(secrets);
+  await ctx.db.run("UPDATE integrations SET config = ?, secret = ? WHERE id = ?", [JSON.stringify({ ...config, manage: true }), await ctx.vault.seal(secrets), id]);
 }
 export const removeIntegration = async (ctx, id) => {
   await one(ctx.db, id);
-  await ctx.db.batch([["DELETE FROM integration_days WHERE integration_id = ?", [id]], ["DELETE FROM integrations WHERE id = ?", [id]]]);
+  await ctx.db.batch([["DELETE FROM integration_days WHERE integration_id = ?", [id]], ["DELETE FROM integration_actions WHERE integration_id = ?", [id]], ["DELETE FROM integrations WHERE id = ?", [id]]]);
 };
 
 /** Fetches a source now. Returns the people and events, which are not stored. */
 export async function sync(ctx, id) {
   const row = await one(ctx.db, id);
   if (!Object.hasOwn(sources, row.kind)) throw new ValidationError("This connection has no figures to fetch.");
-  if (ctx.demo) return demoSnapshot();
+  if (ctx.demo) return demoSnapshot(id - 1);
   need(ctx);
   try {
     const snapshot = await fetchSource(row.kind, await secretsOf(ctx, row), ctx.net);
@@ -161,6 +183,31 @@ export async function syncAll(ctx) {
   if (ctx.demo || !ctx.vault) return;
   for (const { id, kind } of await ctx.db.all("SELECT id, kind FROM integrations")) {
     if (Object.hasOwn(sources, kind)) await sync(ctx, id).catch((e) => e instanceof ValidationError || console.error(e));
+  }
+}
+
+/** Runs one action in the owner's app. Written down before it is sent, so an interrupted request leaves a trace. */
+export async function manage(ctx, id, input) {
+  notInDemo(ctx);
+  const row = await one(ctx.db, id);
+  need(ctx);
+  const secrets = await secretsOf(ctx, row);
+  if (row.kind !== "app" || !secrets.manage_key) throw new ValidationError("Managing is not turned on for this app. Add its management key first.");
+  const { action, person_id: person = null, request_id: request, input: values = {} } = input ?? {};
+  if (typeof action !== "string" || !/^[a-z][a-z0-9_.-]{0,59}$/.test(action)) throw new ValidationError("Unknown action.");
+  if (person !== null && (typeof person !== "string" || !person || person.length > 200)) throw new ValidationError("Unknown person.");
+  if (typeof request !== "string" || !/^[0-9a-f-]{36}$/.test(request)) throw new ValidationError("The request has no valid id.");
+  const pairs = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : null;
+  if (!pairs || pairs.length > 6 || !pairs.every(([k, v]) => /^[a-z][a-z0-9_]{0,39}$/.test(k) && ((typeof v === "string" && v.length <= 500) || Number.isFinite(v)))) throw new ValidationError("The details of the action are not valid.");
+  const { lastInsertRowid: entry } = await ctx.db.run("INSERT INTO integration_actions (integration_id, at, action, person_id) VALUES (?, ?, ?, ?)", [id, new Date().toISOString(), action, person]);
+  const note = (ok, message) => ctx.db.run("UPDATE integration_actions SET ok = ?, message = ? WHERE id = ?", [ok, message, entry]);
+  try {
+    const message = await runAction(secrets, { action, person_id: person, input: values, request_id: request }, ctx.net);
+    await note(1, message);
+    return { ok: true, message };
+  } catch (e) {
+    await note(0, reason(e));
+    throw e instanceof ConnectError ? new ValidationError(e.message) : e;
   }
 }
 
@@ -306,19 +353,43 @@ export async function receive(ctx, authorization, readJson) {
 
 // ---- Fictional figures for the demonstration
 
-const demoFigures = (i) => ({ active_now: 4 + ((13 - i) % 3), active_24h: 58 + i * 3 + (i % 4) * 5, active_7d: 190 + i * 6, users_total: 840 + i * 11, users_new_24h: 7 + (i % 5) * 2, paying_customers: 61 + Math.floor(i / 2), mrr_cents: 121_900 + i * 1_990 });
+const demoFigures = (app, i) => ({
+  active_now: [4 + ((13 - i) % 3), 2, 1][app],
+  ...Object.fromEntries(Object.entries({ active_24h: 58 + i * 3 + (i % 4) * 5, active_7d: 190 + i * 6, users_total: 840 + i * 11, users_new_24h: 7 + (i % 5) * 2, paying_customers: 61 + Math.floor(i / 2) }).map(([k, v]) => [k, Math.round(v / [1, 3, 7][app])])),
+  mrr_cents: [149_400, 49_300, 21_100][app] - (13 - i) * [1_990, 700, 300][app],
+});
 const demoLabels = { active_now: "On now", active_24h: "Active today", active_7d: "Active this week", users_total: "Users", users_new_24h: "New today", paying_customers: "Paying", mrr_cents: "MRR" };
-function demoSnapshot() {
+function demoSnapshot(app = 0) {
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
-  const names = ["Ines Moreau", "Tomas Weber", "Priya Nair", "Jonas Lind", "Sofia Rossi", "Marek Nowak", "Aiko Tanaka", "Lena Fischer"];
+  const people = [
+    [["Ines Moreau", 0], ["Tomas Weber", 1], ["Priya Nair", 2], ["Jonas Lind", 4], ["Sofia Rossi", 26], ["Marek Nowak", 71], ["Aiko Tanaka", 190], ["Lena Fischer", 600]],
+    [["Omar Haddad", 1], ["Clara Dubois", 3], ["Nils Berg", 65], ["Yara Costa", 430]],
+    [["Ruth Keller", 2], ["Pavel Dvorak", 12], ["Amara Obi", 1500]],
+  ][app];
+  const contacts = { "Ines Moreau": "ines@alder.example", "Tomas Weber": "tomas@brightwave.example" }; // the same people as in seed.js
+  const person = (id, label, extra) => ({ id, label, target: "person", description: "", danger: false, fields: [], ...extra });
   return {
-    metrics: Object.entries(demoFigures(13)).map(([key, value]) => ({ key, label: demoLabels[key], value, unit: key === "mrr_cents" ? "eur" : "count" })),
-    people: names.map((n, i) => ({ name: `Demo: ${n}`, email: i === 0 ? "ines@alder.example" : `${n.split(" ")[0].toLowerCase()}@users.example`, plan: ["Pro", "Team", "Free"][i % 3], status: "active", last_seen_at: ago([0, 1, 2, 4, 26, 71, 190, 600][i]), created_at: ago(60 * 24 * (i * 9 + 1)) })),
-    events: [[3, "signup", "New sign-up on the Free plan"], [41, "upgrade", "Upgraded from Free to Pro"], [180, "signup", "New sign-up on the Team plan"], [700, "cancelled", "Pro plan cancelled"]].map(([m, type, words]) => ({ at: ago(m), type, text: words })),
+    actions: [
+      person("user.change_plan", "Change plan", { fields: [{ name: "plan", label: "New plan", type: "select", optional: false, options: ["Free", "Pro", "Team"] }] }),
+      person("user.extend_trial", "Extend trial", { fields: [{ name: "days", label: "Days", type: "number", optional: false, options: [] }] }),
+      person("user.suspend", "Suspend user", { danger: true, description: "The person is signed out and cannot sign in until restored." }),
+      { ...person("app.maintenance_on", "Turn on maintenance mode", { danger: true, description: "Visitors see a maintenance page." }), target: "app" },
+      { ...person("app.announce", "Show an announcement", { fields: [{ name: "text", label: "Text", type: "text", optional: false, options: [] }] }), target: "app" },
+    ],
+    metrics: Object.entries(demoFigures(app, 13)).map(([key, value]) => ({ key, label: demoLabels[key], value, unit: key === "mrr_cents" ? "eur" : "count" })),
+    people: people.map(([name, seen], i) => ({ id: `demo-${app}-${i}`, name, email: contacts[name] ?? `${name.split(" ")[0].toLowerCase()}@users.example`, plan: ["Pro", "Team", "Free"][i % 3], status: "active", last_seen_at: ago(seen), created_at: ago(60 * 24 * (80 - i * 9)) })),
+    events: [
+      [[3, "signup", "New sign-up on the Free plan"], [41, "upgrade", "Upgraded from Free to Pro"], [190, "signup", "New sign-up on the Team plan"], [700, "cancelled", "Pro plan cancelled"]],
+      [[18, "signup", "New sign-up on the Free plan"], [260, "upgrade", "Upgraded from Pro to Team"]],
+      [[95, "signup", "New sign-up on the Free plan"], [1440, "payment", "Payment failed"]],
+    ][app].map(([m, type, words]) => ({ at: ago(m), type, text: words })),
   };
 }
 export async function seedDemoIntegration(db) {
-  const { metrics } = demoSnapshot();
-  const { lastInsertRowid: id } = await db.run("INSERT INTO integrations (kind, name, config, metrics, last_at, last_ok) VALUES ('app', 'Demo: Northwind app', ?, ?, ?, 1)", [JSON.stringify({ url: "https://app.northwind.example/api/founder-os" }), JSON.stringify(metrics), new Date().toISOString()]);
-  await db.batch(Array.from({ length: 14 }, (_, i) => ["INSERT INTO integration_days (integration_id, day, figures) VALUES (?, ?, ?)", [id, new Date(Date.now() - (13 - i) * 86_400_000).toISOString().slice(0, 10), JSON.stringify(demoFigures(i))]]));
+  const now = new Date();
+  for (const [app, name] of ["Northwind", "Harbor", "Orchard"].entries()) {
+    await db.run("INSERT INTO integrations (id, kind, name, business_id, config, metrics, last_at, last_ok) VALUES (?, 'app', ?, (SELECT id FROM businesses WHERE name = ?), ?, ?, ?, 1)",
+      [app + 1, name, name, JSON.stringify({ url: `https://app.${name.toLowerCase()}.example/api/founder-os`, manage: true }), JSON.stringify(demoSnapshot(app).metrics), now.toISOString()]);
+    await db.batch(Array.from({ length: 14 }, (_, i) => ["INSERT INTO integration_days (integration_id, day, figures) VALUES (?, ?, ?)", [app + 1, new Date(now - (13 - i) * 86_400_000).toISOString().slice(0, 10), JSON.stringify(demoFigures(app, i))]]));
+  }
 }

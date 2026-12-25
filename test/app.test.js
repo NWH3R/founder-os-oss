@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { parseCsv } from "../public/csv.js";
-import { followUps, goalCurrent, goingQuiet, lastTouch, monthly, months, mrr, parseMoney, pipeline, totals } from "../public/metrics.js";
+import { addDays, businessOf, day, daysAgo, dueItems, followUps, fullDay, goalCurrent, goingQuiet, groupByDue, lastTouch, monthly, months, mrr, parseMoney, pipeline, splitNote, totals, when } from "../public/metrics.js";
 import { entities } from "../public/schema.js";
 import { exportAll, importAll, importContacts, list, remove, save, toCsv } from "../src/db.js";
 import { openDb } from "../src/node-db.js";
@@ -167,6 +167,55 @@ describe("CRM calculations", () => {
   });
 });
 
+describe("what is due", () => {
+  const today = "2026-12-25"; // a Friday
+  const none = { activities: [], tasks: [], leads: [], deals: [], milestones: [], decisions: [], contacts: [], companies: [] };
+  test("dates read as words, with the year only when it is far away", async () => {
+    assert.deepEqual(["2026-12-24", "2026-12-25", "2026-12-26", "2027-01-07", "2026-12-01", "2025-12-25", "2028-01-01"].map((d) => when(d, today)),
+      ["Yesterday", "Today", "Tomorrow", "Thu 7 Jan", "Tue 1 Dec", "25 Dec 2025", "1 Jan 2028"]);
+    assert.equal(fullDay(today, today), "Fri 25 Dec", "a heading names the day itself");
+    assert.deepEqual(["2026-12-25", "2027-01-07", "2025-12-25"].map((d) => day(d, today)), ["25 Dec", "7 Jan", "25 Dec 2025"]);
+    assert.deepEqual(["2026-12-25", "2026-12-24", "2026-12-15", "2026-11-25"].map((d) => daysAgo(d, today)), ["today", "1 day ago", "10 days ago", "30 days ago"]);
+    assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+    assert.equal(addDays("2026-03-29", 1), "2026-03-30", "a clock change does not shift the day");
+  });
+  test("only records that still wait are due, soonest first, undated tasks last", async () => {
+    const data = { ...none,
+      activities: [{ id: 1, status: "planned", date: "2026-12-29" }, { id: 2, status: "done", date: "2026-12-20" }],
+      tasks: [{ id: 3, status: "doing", due_date: null }, { id: 4, status: "todo", due_date: "2026-12-24" }, { id: 5, status: "done", due_date: "2026-12-24" }],
+      leads: [{ id: 6, stage: "trial", next_date: "2026-12-27" }, { id: 7, stage: "lost", next_date: "2026-12-27" }],
+      deals: [{ id: 8, stage: "proposal", close_date: "2027-01-07" }, { id: 9, stage: "won", close_date: "2026-12-01" }, { id: 10, stage: "lead", close_date: null }],
+      milestones: [{ id: 11, status: "in progress", due_date: "2027-01-24" }, { id: 12, status: "dropped", due_date: "2026-12-01" }],
+      decisions: [{ id: 13, review_date: "2026-12-25", outcome: null }, { id: 14, review_date: "2026-12-25", outcome: "Worked" }] };
+    assert.deepEqual(dueItems(data).map((x) => x.record.id), [4, 13, 6, 1, 8, 11, 3]);
+    assert.deepEqual(dueItems(data)[0], { name: "tasks", record: data.tasks[1], date: "2026-12-24" });
+  });
+  test("groups by how soon", async () => {
+    const dates = ["2027-01-05", null, "2026-12-25", "2026-12-24", "2026-12-26", "2027-01-01", "2027-01-02", "2027-12-01"];
+    assert.deepEqual(groupByDue(dates.map((date) => ({ date })), today).map((g) => [g.name, g.late, g.items.map((x) => x.date)]), [
+      ["Late", true, ["2026-12-24"]], ["Today", false, ["2026-12-25"]], ["Next seven days", false, ["2026-12-26", "2027-01-01"]],
+      ["January", false, ["2027-01-02", "2027-01-05"]], ["December 2027", false, ["2027-12-01"]], ["No date", false, [null]],
+    ]);
+    assert.equal(groupByDue([{ date: "2026-12-28" }], "2026-12-01")[0].name, "Later in December");
+  });
+  test("contacts and activities take the business of their deal, then of their company", async () => {
+    const data = { ...none, companies: [{ id: 1, business_id: 5 }], contacts: [{ id: 2, company_id: 1 }, { id: 3, company_id: null }], deals: [{ id: 4, business_id: 6 }] };
+    assert.equal(businessOf("contacts", data.contacts[0], data), 5);
+    assert.equal(businessOf("contacts", data.contacts[1], data), null);
+    assert.equal(businessOf("activities", { contact_id: 2, deal_id: 4 }, data), 6);
+    assert.equal(businessOf("activities", { contact_id: 2, deal_id: null }, data), 5);
+    assert.equal(businessOf("tasks", { business_id: 7 }, data), 7);
+    assert.equal(businessOf("ideas", {}, data), null);
+  });
+  test("a long note keeps every word", async () => {
+    assert.deepEqual(splitNote(" Pricing call \n\nWants 12 seats.\n"), { summary: "Pricing call", detail: "Wants 12 seats." });
+    const long = "word ".repeat(80).trim();
+    const { summary, detail } = splitNote(long);
+    assert.ok(summary.length <= 200 && summary.endsWith("\u2026"));
+    assert.equal(detail, long);
+  });
+});
+
 describe("CSV reading", () => {
   test("quotes, doubled quotes, CRLF, BOM and semicolons", async () => {
     assert.deepEqual(parseCsv('\uFEFFName,Note\r\n"Doe, Jan","said ""hi"""\r\n\r\nB,\r\n'), [
@@ -284,6 +333,9 @@ describe("HTTP", () => {
     assert.equal((await call("GET", "/api/state", undefined, { host: "evil.example" })).status, 403);
     assert.equal((await call("POST", "/api/tasks", {}, { origin: "https://evil.example" })).status, 403);
     assert.equal((await call("POST", "/api/tasks", {}, { "content-type": "text/plain" })).status, 415);
+  });
+  test("serves every front-end file", async () => {
+    for (const file of readdirSync(new URL("../public/", import.meta.url))) assert.equal((await call("GET", `/${file === "index.html" ? "" : file}`)).status, 200, file);
   });
   test("serves only listed files", async () => {
     assert.equal((await call("GET", "/")).status, 200);

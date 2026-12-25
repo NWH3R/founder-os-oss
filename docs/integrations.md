@@ -5,9 +5,9 @@ browser.
 
 | Direction | What for | Where |
 |---|---|---|
-| Your app and services → Founder OS (it asks them) | Live figures, people, events | *Live*, *Integrations* |
+| Your app and services → Founder OS (it asks them) | Live figures, people, events | *Apps* |
 | Founder OS → other tools (it sends) | Start a Zap, post to Slack | *Integrations* |
-| Other tools → Founder OS (they send) | Add contacts, deals, tasks | *Integrations → New incoming key* |
+| Other tools → Founder OS (they send) | Add contacts, deals, tasks | *Integrations → Incoming key* |
 
 **Testing status.** Each request was written from the service's official documentation and tested with simulated
 answers. Each service's address and sign-in method was confirmed by sending an invalid key and being refused. GitHub
@@ -16,13 +16,18 @@ check the first figures you see against the service itself.
 
 ## Connect your app
 
-1. *Live → Connect your app*, choose your coding tool and copy the prompt.
+1. *Integrations → Connect your app*, choose your coding tool and copy the prompt.
 2. Paste it into Claude Code, Codex, Cursor or another tool opened in **your app's** project. It adds
-   `GET /api/founder-os`, creates a key called `FOUNDER_OS_KEY` and writes tests.
-3. Review the change, add `FOUNDER_OS_KEY` to your hosting provider and deploy.
-4. Enter the address and the key. Founder OS checks the endpoint before saving.
+   `GET /api/founder-os`, creates a key called `FOUNDER_OS_KEY` and writes tests. With *Read and manage* it also adds
+   `POST` with a second key, `FOUNDER_OS_MANAGE_KEY`.
+3. Review the change, add the keys to your hosting provider and deploy.
+4. Enter the address and the keys. Founder OS checks the endpoint before saving.
 
-The page updates every minute while it is open. "On now" means seen in the last five minutes.
+Repeat this for each app. *Apps* has one searchable list of the people in all of them. With two or more, **All apps** adds
+up their figures. Amounts in different currencies are not added together. Someone who uses two apps is counted twice.
+
+While Founder OS is open, your apps are asked every minute, and other services every five minutes when you are on *Apps*.
+"On now" means seen in the last five minutes.
 
 ### Endpoint format
 
@@ -40,6 +45,37 @@ The page updates every minute while it is open. "On now" means seen in the last 
 
 Any numeric metric is shown. Names ending in `_cents` are money and names ending in `_pct` are percentages. At most
 30 metrics, 100 people and 50 events are read.
+
+### Managing an app
+
+Your app decides what can be done. It lists its actions in the answer above, and Founder OS shows a button for each:
+
+```json
+"actions": [
+  { "id": "user.change_plan", "label": "Change plan", "target": "person", "danger": false,
+    "fields": [{ "name": "plan", "label": "New plan", "type": "select", "options": ["free", "pro"] }] },
+  { "id": "app.maintenance_on", "label": "Turn on maintenance mode", "target": "app", "danger": true, "fields": [] }
+]
+```
+
+Each person then needs an `id`, and can have their own `"actions": ["user.suspend"]` to limit what is offered. Running
+an action sends one `POST` to the same address with `Authorization: Bearer <management key>`:
+
+```json
+{ "version": 1, "action": "user.change_plan", "person_id": "u_123", "input": { "plan": "pro" }, "request_id": "<UUID>" }
+```
+
+The app answers `{ "ok": true, "message": "..." }`, or status 400, 404 or 409 with `{ "error": "..." }`.
+
+- The management key is sent only when you run an action. Reading and the hourly update use the other key.
+- Actions marked `danger`, and actions in several apps, ask for confirmation.
+- Nothing is repeated automatically. If the answer is lost, Founder OS says that the change may or may not have
+  happened. *Try again* sends the same `request_id`, so an app that follows the prompt does it only once.
+- Each action is written down before it is sent: time, action, person id and result. Names are not stored. The list is
+  deleted with the connection.
+- To turn on managing for an app that is already connected: *Integrations*, your app, *Management key*.
+- The key gives the power to run every action your app lists. Leave out deleting data, refunds, passwords and
+  administrator rights. The prompt says so too.
 
 ## Send events
 
@@ -61,7 +97,7 @@ task done. CSV imports and restores do not send events.
 
 ## Receive records
 
-Create a key under *New incoming key*. It is shown once. Then:
+Create a key under *Integrations → Incoming key*. It is shown once. Then:
 
 ```
 POST /api/in
@@ -89,10 +125,10 @@ Content-Type: application/json
 - Use the least powerful key a service offers. The form says which permission is needed, and warns where a service has
   no read-only key.
 - People from connected sources are shown and then forgotten. They are stored only if you add them to your contacts.
-  Figures are stored once a day for the small graphs.
+  Figures are stored once a day, to compare them with a week and four weeks ago.
 - Requests need `https` (or `http` to this computer), do not follow redirects, and stop after 10 seconds or 1 MB.
-- *MRR* from Stripe is before discounts and excludes usage-based prices. It is separate from *MRR & ARR* in Founder OS,
-  which counts only what you enter there.
+- *MRR* from Stripe is before discounts and excludes usage-based prices. It is separate from *Subscriptions* in Founder
+  OS, which counts only what you enter there.
 
 ## Not included
 
@@ -100,3 +136,9 @@ Content-Type: application/json
   Make.
 - **Supabase, Firebase and other databases:** their server keys can change everything. Use your app's endpoint.
 - **Gumroad:** the answer format could not be confirmed from its documentation.
+
+## Logos
+
+Logos in `public/logos.js` are trademarks of their owners and are shown only to identify each service. Founder OS is not
+affiliated with or endorsed by them, and the MIT licence of this project does not cover them. They are part of the
+file, so showing them contacts no other site.

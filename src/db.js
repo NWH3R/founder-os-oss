@@ -21,6 +21,8 @@ const integrationTables = [
   `CREATE TABLE IF NOT EXISTS integrations (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), kind TEXT NOT NULL, name TEXT NOT NULL, business_id INTEGER,
     config TEXT NOT NULL DEFAULT '{}', secret TEXT, events TEXT NOT NULL DEFAULT '[]', metrics TEXT NOT NULL DEFAULT '[]', last_at TEXT, last_ok INTEGER, last_error TEXT)`,
   "CREATE TABLE IF NOT EXISTS integration_days (integration_id INTEGER NOT NULL, day TEXT NOT NULL, figures TEXT NOT NULL, PRIMARY KEY (integration_id, day))",
+  `CREATE TABLE IF NOT EXISTS integration_actions (id INTEGER PRIMARY KEY, integration_id INTEGER NOT NULL, at TEXT NOT NULL, action TEXT NOT NULL, person_id TEXT,
+    ok INTEGER, message TEXT)`,
 ];
 
 /** Creates missing tables, columns and indexes. Three queries at most, however many tables there are. */

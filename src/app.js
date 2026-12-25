@@ -1,6 +1,6 @@
 import { entities } from "../public/schema.js";
 import { exportAll, importAll, importContacts, remove, save, toCsv, ValidationError } from "./db.js";
-import { changeIntegration, connect, createKey, listIntegrations, notify, receive, removeIntegration, rowBefore, sendTest, sync } from "./integrations.js";
+import { changeIntegration, connect, createKey, listIntegrations, manage, notify, receive, removeIntegration, rowBefore, sendTest, sync } from "./integrations.js";
 
 /*
  * Every route, independent of where it runs. The Node server (server.js) and the Cloudflare Worker
@@ -12,8 +12,10 @@ export const publicPaths = {
   "/": "text/html",
   "/app.js": "text/javascript",
   "/ui.js": "text/javascript",
+  "/records.js": "text/javascript",
   "/connect.js": "text/javascript",
   "/integrations.js": "text/javascript",
+  "/logos.js": "text/javascript",
   "/schema.js": "text/javascript",
   "/metrics.js": "text/javascript",
   "/csv.js": "text/javascript",
@@ -84,10 +86,11 @@ export async function handle(request, { db, asset, demo = false, backup = () => 
     if (method === "GET" && path === "/api/integrations") return json(200, await listIntegrations(ctx));
     if (method === "POST" && path === "/api/integrations") return json(201, await connect(ctx, await readJson()));
     if (method === "POST" && path === "/api/integrations/key") return json(201, await createKey(ctx, await readJson()));
-    const link = path.match(/^\/api\/integrations\/(\d+)(?:\/(sync|test))?$/);
+    const link = path.match(/^\/api\/integrations\/(\d+)(?:\/(sync|test|run))?$/);
     if (link) {
       const id = Number(link[1]);
       if (method === "POST" && link[2] === "sync") return json(200, await sync(ctx, id));
+      if (method === "POST" && link[2] === "run") return json(200, await manage(ctx, id, await readJson()));
       if (method === "POST" && link[2] === "test") return json(200, (await sendTest(ctx, id), { ok: true }));
       if (method === "PUT" && !link[2]) return json(200, (await changeIntegration(ctx, id, await readJson()), { id }));
       if (method === "DELETE" && !link[2]) return json(200, (await removeIntegration(ctx, id), { ok: true }));

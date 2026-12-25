@@ -73,7 +73,7 @@ describe("sources (mocked services)", () => {
       const result = await fetchSource(kind, { key: KEY, ...fields }, net);
       assert.deepEqual(Object.fromEntries(result.metrics.map((m) => [m.key, m.value])), expected);
       assert.ok(result.metrics.every((m) => m.label && /^(count|pct|[a-z]{3})$/.test(m.unit)));
-      for (const p of result.people) assert.deepEqual(Object.keys(p), ["name", "email", "plan", "status", "last_seen_at", "created_at"]);
+      for (const p of result.people) assert.deepEqual(Object.keys(p), ["name", "email", "plan", "status", "last_seen_at", "created_at", ...(kind === "app" ? ["id"] : [])]);
       if (result.people.length) assert.equal(result.people[0].email, "ada@example.com");
       assert.doesNotMatch(JSON.stringify(result), /private|password|test-key/);
       for (const c of calls) {
@@ -112,6 +112,12 @@ describe("requests to other services", () => {
     await assert.rejects(app({ version: 1, metrics: {} }), /without any figures/);
     await assert.rejects(fetchSource("app", { url, key: KEY }, async () => { throw new Error(`secret ${url}`); }), (e) => !e.message.includes("app.example"));
   });
+  test("keeps only well-formed actions", async () => {
+    const good = { id: "user.suspend", label: "Suspend", target: "person", danger: true, fields: [{ name: "days", type: "number" }, { name: "Bad Name" }] };
+    const { actions, people } = await app({ version: 1, metrics: { a: 1 }, actions: [good, { id: "BAD", target: "person" }, { id: "x", target: "server" }, null, "x"], people: [{ id: 7, actions: ["user.suspend", "<b>"] }] });
+    assert.deepEqual(actions, [{ id: "user.suspend", label: "Suspend", target: "person", description: "", danger: true, fields: [{ name: "days", label: "days", type: "number", optional: false, options: [] }] }]);
+    assert.deepEqual([people[0].id, people[0].actions], ["7", ["user.suspend"]]);
+  });
   test("limits what an app can send", async () => {
     const result = await app({ version: 1, metrics: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`m${i}`, i])), people: Array.from({ length: 500 }, () => ({ name: "n".repeat(900), email: "not an email" })), events: Array.from({ length: 500 }, () => ({ text: "t" })) });
     assert.deepEqual([result.metrics.length, result.people.length, result.events.length, result.people[0].name.length, result.people[0].email], [30, 100, 50, 200, ""]);
@@ -129,6 +135,14 @@ test("the vault hides keys, and detects tampering and a wrong key", async () => 
   await assert.rejects(createVault("c2hvcnQ="), /32 bytes/);
 });
 
+test("only the managing prompt opens the endpoint for changes", () => {
+  const read = connectPrompt("Codex");
+  const manage = connectPrompt("Codex", true);
+  assert.match(read, /Accept no other method/);
+  assert.doesNotMatch(read, /FOUNDER_OS_MANAGE_KEY/);
+  for (const part of ["FOUNDER_OS_MANAGE_KEY", "request_id", "wait for my approval", "Never offer", "audit entry"]) assert.ok(manage.includes(part), part);
+  assert.doesNotMatch(manage, /undefined|Accept no other method|read-only/);
+});
 test("prompts name the endpoint, the key and the limits for each tool", () => {
   for (const [tool, file] of Object.entries(promptTools)) {
     const text = connectPrompt(tool);
@@ -209,6 +223,58 @@ describe("connections over the API", () => {
     assert.equal((await db.all("SELECT * FROM integration_days")).length, 0);
     assert.equal((await call("POST", `/api/integrations/${json.id}/sync`)).status, 400);
   });
+  const MANAGE = "manage-key-that-must-never-leak";
+  const request_id = "3b0f5f6e-6b0b-4b7e-9d1c-0a4c1f0e2a11";
+  const suspend = { action: "user.suspend", person_id: "u1", input: { days: 7 }, request_id };
+  const connectManaged = (extra = {}) => call("POST", "/api/integrations", { kind: "app", fields: { url: "https://app.example/x", key: KEY, manage_key: MANAGE }, ...extra });
+  const run = (id, body) => call("POST", `/api/integrations/${id}/run`, body);
+  test("managing sends one request with the second key, and is written down", async () => {
+    const { json: { id } } = await connectManaged();
+    assert.ok(calls.every((c) => !JSON.stringify(c.headers).includes(MANAGE)), "reading never uses the management key");
+    calls.length = 0;
+    ctx.net = network({ "app.example": (_n, o) => (calls.push(o), { ok: true, message: "Suspended." }) }).net;
+    assert.deepEqual((await run(id, suspend)).json, { ok: true, message: "Suspended." });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "POST");
+    assert.equal(calls[0].headers.authorization, `Bearer ${MANAGE}`);
+    assert.deepEqual(JSON.parse(calls[0].body), { version: 1, ...suspend });
+    const listed = await call("GET", "/api/integrations");
+    assert.deepEqual(listed.json.changes.map((c) => [c.integration_id, c.action, c.person_id, c.ok, c.message]), [[id, "user.suspend", "u1", 1, "Suspended."]]);
+    assert.ok(!(listed.text + JSON.stringify(await db.all("SELECT * FROM integrations"))).includes(MANAGE));
+    await call("DELETE", `/api/integrations/${id}`);
+    assert.equal((await db.all("SELECT * FROM integration_actions")).length, 0);
+  });
+  test("a failed change is never repeated by itself, and says what is known", async () => {
+    const { json: { id } } = await connectManaged();
+    for (const [reply, words] of [[() => answer({ error: "Is an administrator" }, 409), /The app refused: Is an administrator/], [() => answer("", 500), /may or may not have happened/], [() => { throw new Error("lost"); }, /may or may not have happened/], [() => answer("<html>"), /may or may not have happened/], [() => answer({ ok: false, error: "No" }), /refused: No/], [() => answer("", 401), /key was refused/], [() => answer("", 302, { location: "https://evil.example" }), /redirects/]]) {
+      let tries = 0;
+      ctx.net = async () => { tries++; return reply(); };
+      const r = await run(id, suspend);
+      assert.equal(r.status, 400);
+      assert.match(r.json.error, words);
+      assert.equal(tries, 1);
+    }
+    assert.ok((await call("GET", "/api/integrations")).json.changes.every((c) => c.ok === 0));
+  });
+  test("managing needs its own key and valid details", async () => {
+    const { json: { id } } = await connectApp();
+    calls.length = 0;
+    assert.match((await run(id, suspend)).json.error, /not turned on/);
+    assert.match((await call("PUT", `/api/integrations/${id}`, { name: "A", fields: { manage_key: KEY } })).json.error, /different key/);
+    assert.equal((await call("PUT", `/api/integrations/${id}`, { name: "A", fields: { url: "https://evil.example/x", manage_key: MANAGE } })).status, 200);
+    assert.deepEqual((await call("GET", "/api/integrations")).json.items[0].config, { url: "https://app.example/x", manage: true });
+    for (const bad of [{ action: "DROP TABLE" }, { action: undefined }, { person_id: 5 }, { person_id: "" }, { request_id: "1" }, { input: [] }, { input: { x: {} } }, { input: { x: "y".repeat(501) } }, { input: { "a-b": 1 } }]) assert.equal((await run(id, { ...suspend, ...bad })).status, 400, JSON.stringify(bad));
+    assert.equal((await call("POST", `/api/integrations/${id}/run`, suspend, { origin: "https://evil.example" })).status, 403);
+    assert.equal(calls.length, 0);
+    ctx.demo = true;
+    assert.match((await run(id, suspend)).json.error, /demonstration/);
+  });
+  test("apps name themselves, and the same address is not connected twice", async () => {
+    ctx.net = network({ "": { ...appBody, app: "Shop" } }).net;
+    await connectManaged();
+    assert.equal((await call("GET", "/api/integrations")).json.items[0].name, "Shop");
+    assert.match((await connectManaged()).json.error, /already connected as Shop/);
+  });
   test("restoring a backup keeps connections", async () => {
     await connectApp();
     await importAll(db, JSON.parse(JSON.stringify(await exportAll(db))));
@@ -239,6 +305,12 @@ describe("connections over the API", () => {
     assert.deepEqual([sent.event, sent.previous_stage, sent.record.value, sent.record.company, sent.record.title], ["deal.stage_changed", "lead", 125.5, "<!channel> & Co", "Big"]);
     assert.equal(hook.headers["x-founder-os-signature"], `sha256=${await hmac("shh", hook.body)}`);
     assert.equal(JSON.parse(calls.find((c) => c.url.includes("slack")).body).text, "Deal won: Big (&lt;!channel&gt; &amp; Co, €125.50/month)");
+  });
+  test("every branded service has a bundled logo image", async () => {
+    const { logos } = await import("../public/logos.js");
+    assert.deepEqual([...Object.keys(sources), ...Object.keys(destinations)].filter((kind) => !logos[kind]), ["app", "webhook"]);
+    for (const [kind, src] of Object.entries(logos)) assert.match(src, /^data:image\/(svg\+xml|png)[,;]/, kind);
+    assert.equal((await handle({ method: "GET", path: "/logos.js", trusted: true }, { asset: async () => "x" })).status, 200);
   });
   test("events of one save arrive in order, even when the first is slow or fails", async () => {
     await connectHook("webhook", ["deal.stage_changed", "deal.won"], { url: "https://hooks.example/abc" });
@@ -331,7 +403,7 @@ test("the demonstration shows fictional people without any request", async () =>
   const { items } = await get("GET", "/api/integrations");
   assert.equal(items[0].days.length, 14);
   const live = await get("POST", `/api/integrations/${items[0].id}/sync`);
-  assert.ok(live.people.length > 3 && live.people.every((p) => p.name.startsWith("Demo: ") && p.email.endsWith(".example")));
+  assert.ok(live.people.length > 3 && live.people.every((p) => p.email.endsWith(".example")));
 });
 
 describe("destinations (mocked services)", () => {

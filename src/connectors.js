@@ -44,7 +44,7 @@ async function readText(res) {
 }
 
 /** One request with a time limit, a size limit and no redirects (a redirect could carry the key to another site). */
-async function send(net, address, { method = "GET", headers = {}, body } = {}) {
+async function send(net, address, { method = "GET", headers = {}, body, explain = false } = {}) {
   const url = checkUrl(address);
   let res;
   let text;
@@ -63,6 +63,13 @@ async function send(net, address, { method = "GET", headers = {}, body } = {}) {
   }
   if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new ConnectError("The address redirects elsewhere. Enter the final address.");
   if (res.status === 401 || res.status === 403) throw new ConnectError(`The key was refused (${res.status}). Check the key and its permissions.`);
+  if (explain && res.status >= 400 && res.status < 500) {
+    let words = "";
+    try {
+      words = clean(JSON.parse(text).error);
+    } catch { /* no reason given */ }
+    if (words) throw new ConnectError(`The app refused: ${words}`);
+  }
   if (res.status === 400 || res.status === 422) throw new ConnectError(`The service rejected the request (${res.status}). Check the key and the other fields.`);
   if (res.status === 404) throw new ConnectError("Not found (404). Check the address or ID.");
   if (res.status === 429) throw new ConnectError("The service asked to slow down (429). Try again later.", true);
@@ -79,6 +86,14 @@ const time = (v) => {
   return Number.isFinite(t) && Math.abs(t) < 8.64e15 ? new Date(t).toISOString() : null;
 };
 const person = (p) => ({ name: clean(p.name), email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email) ? clean(p.email) : "", plan: clean(p.plan), status: clean(p.status), last_seen_at: time(p.last_seen_at), created_at: time(p.created_at) });
+const ACTION = /^[a-z][a-z0-9_.-]{0,59}$/;
+const FIELD = /^[a-z][a-z0-9_]{0,39}$/;
+const fits = (pattern, v) => typeof v === "string" && pattern.test(v);
+/** What the owner's app says it allows. The app checks every request again: this list only draws the buttons. */
+const action = (a) => ({
+  id: a.id, label: clean(a.label, 60) || a.id, target: a.target, description: clean(a.description, 300), danger: a.danger === true,
+  fields: rows(a.fields).filter((f) => fits(FIELD, f?.name)).slice(0, 6).map((f) => ({ name: f.name, label: clean(f.label, 60) || f.name, type: ["number", "select"].includes(f.type) ? f.type : "text", optional: f.optional === true, options: rows(f.options).slice(0, 50).map((o) => clean(o, 100)) })),
+});
 const event = (at, type, text) => ({ at: time(at), type: clean(type, 40), text: clean(text, 300) });
 const rows = (v) => (Array.isArray(v) ? v : []);
 
@@ -100,6 +115,8 @@ function appSnapshot(answer) {
   return {
     metrics: Object.entries(answer.metrics).map(([k, v]) => (k.endsWith("_cents") ? cash : k.endsWith("_pct") ? pct : count)(k, label(k), v, currency)),
     people: rows(answer.people),
+    app: clean(answer.app, 80),
+    actions: rows(answer.actions).filter((a) => fits(ACTION, a?.id) && ["person", "app"].includes(a.target)).slice(0, 20).map(action),
     events: rows(answer.events).filter((e) => e && typeof e === "object").map((e) => event(e.at, e.type, e.text)),
   };
 }
@@ -286,9 +303,36 @@ export async function fetchSource(kind, fields, net) {
       throw new ConnectError("The address answered with something other than JSON.");
     }
   };
-  const result = tidy(await pull[kind](fields, get));
+  const pulled = await pull[kind](fields, get);
+  const result = tidy(pulled);
+  if (kind === "app") {
+    const known = pulled.people.filter((p) => p && typeof p === "object");
+    result.people = result.people.map((p, i) => ({ ...p, id: clean(known[i].id), ...(Array.isArray(known[i].actions) ? { actions: known[i].actions.filter((a) => fits(ACTION, a)).slice(0, 20) } : {}) }));
+    Object.assign(result, { app: pulled.app, actions: pulled.actions });
+  }
   if (!result.metrics.length && !result.people.length && !result.events.length) throw new ConnectError("The service answered, but without any figures.");
   return result;
+}
+
+/**
+ * Asks the owner's app to do one thing. Never repeated automatically: when the answer is lost, the change may have
+ * happened, and the caller has to say so. The app uses `request_id` to do a repeated request only once.
+ */
+export async function runAction({ url, manage_key: key }, request, net) {
+  if (!fits(ACTION, request.action)) throw new ConnectError("Unknown action.");
+  const unsure = "The app did not confirm the change. It may or may not have happened: check the app.";
+  let text;
+  try {
+    text = await send(net, url, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: { version: 1, ...request }, explain: true });
+  } catch (e) {
+    throw e.retry && !/429/.test(e.message) ? new ConnectError(unsure) : e;
+  }
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch { /* handled below */ }
+  if (answer?.ok !== true) throw new ConnectError(answer?.error ? `The app refused: ${clean(answer.error)}` : unsure);
+  return clean(answer.message);
 }
 
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");

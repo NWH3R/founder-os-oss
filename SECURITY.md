@@ -8,7 +8,7 @@ Founder OS has not been independently audited. It has no login of its own.
   `TEAM_DOMAIN` and `POLICY_AUD` are set. The one exception is `POST /api/in`, which needs an incoming key instead and
   can only add or update records. See `docs/cloudflare.md`.
 - **Connected services:** keys are encrypted in the database, and the encryption key is kept outside it. Anyone who can
-  use your computer account can still use them. See `docs/integrations.md`.
+  use your computer account can still use them. A management key can run every action that your app offers. See `docs/integrations.md`.
 - Do not expose the local server on a network or through a tunnel without an authenticating layer in front.
 
 ## Reporting a vulnerability

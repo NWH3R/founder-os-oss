@@ -105,3 +105,71 @@ export function goingQuiet(deals, activities, today, days = 14) {
     .filter((x) => x.quiet === null || x.quiet >= days)
     .sort((a, b) => (b.quiet ?? Infinity) - (a.quiet ?? Infinity));
 }
+
+// ---- What is due, and dates in words
+
+export const addDays = (date, n) => new Date(Date.parse(date) + n * 86_400_000).toISOString().slice(0, 10);
+export const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "25 Dec", with the year when it is most of a year away. */
+export function day(date, today) {
+  const d = new Date(date);
+  return `${d.getUTCDate()} ${monthNames[d.getUTCMonth()].slice(0, 3)}${Math.abs(daysBetween(today, date)) > 300 ? ` ${d.getUTCFullYear()}` : ""}`;
+}
+/** "Fri 25 Dec", or "25 Dec 2025" when it is most of a year away. */
+export const fullDay = (date, today) => `${Math.abs(daysBetween(today, date)) > 300 ? "" : `${dayNames[new Date(date).getUTCDay()]} `}${day(date, today)}`;
+/** The same, but "Yesterday", "Today" and "Tomorrow" in words. */
+export const when = (date, today) => ["Yesterday", "Today", "Tomorrow"][daysBetween(today, date) + 1] ?? fullDay(date, today);
+/** How long ago a day was: "today", "1 day ago", "10 days ago". */
+export function daysAgo(date, today) {
+  const days = daysBetween(date, today);
+  return days < 1 ? "today" : `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+/** Per kind of record: the date on which it needs attention, and whether it still does. */
+const due = {
+  activities: ["date", (r) => r.status === "planned"],
+  tasks: ["due_date", (r) => r.status !== "done"],
+  leads: ["next_date", isOpen],
+  deals: ["close_date", isOpen],
+  milestones: ["due_date", (r) => r.status === "planned" || r.status === "in progress"],
+  decisions: ["review_date", (r) => !r.outcome],
+};
+export const dueField = (name) => due[name]?.[0];
+export const isWaiting = (name, record) => Boolean(due[name]?.[1](record));
+
+/** Everything that waits for the owner, soonest first. Only tasks are listed without a date, at the end. */
+export const dueItems = (data) =>
+  Object.keys(due)
+    .flatMap((name) => data[name].filter((r) => isWaiting(name, r)).map((record) => ({ name, record, date: record[dueField(name)] })))
+    .filter((x) => x.date || x.name === "tasks")
+    .sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9"));
+
+/** Splits items that have a `date` into Late, Today, Next seven days, later months and No date. */
+export function groupByDue(items, today) {
+  const label = ({ date }) => {
+    if (!date) return "No date";
+    const away = daysBetween(today, date);
+    if (away < 1) return away < 0 ? "Late" : "Today";
+    if (away < 8) return "Next seven days";
+    const month = monthNames[Number(date.slice(5, 7)) - 1];
+    return date.slice(0, 7) === today.slice(0, 7) ? `Later in ${month}` : away > 300 ? `${month} ${date.slice(0, 4)}` : month;
+  };
+  return [...Map.groupBy(items.toSorted((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9")), label)].map(([name, group]) => ({ name, late: name === "Late", items: group }));
+}
+
+/** The business a record belongs to. Contacts and activities have none of their own: it comes from their deal or company. */
+export function businessOf(name, record, data) {
+  if ("business_id" in record) return record.business_id;
+  const find = (table, id) => (id ? data[table].find((r) => r.id === id) : undefined);
+  const contact = name === "contacts" ? record : find("contacts", record.contact_id);
+  return find("deals", record.deal_id)?.business_id ?? find("companies", contact?.company_id)?.business_id ?? null;
+}
+
+/** A note becomes a one-line summary and, when there is more, the full detail. */
+export function splitNote(text) {
+  const [first, ...rest] = text.trim().split("\n");
+  if (first.length <= 200) return { summary: first.trim(), detail: rest.join("\n").trim() };
+  return { summary: `${first.slice(0, 199).trimEnd()}\u2026`, detail: text.trim() };
+}

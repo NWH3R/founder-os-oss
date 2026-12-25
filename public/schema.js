@@ -8,7 +8,7 @@ const ref = (name, label, to, onDelete = "SET NULL") => f(name, label, "ref", { 
 
 export const entities = {
   businesses: {
-    title: "Portfolio", one: "business", order: "name",
+    title: "Businesses", one: "business", order: "name",
     fields: [
       f("name", "Name", "text", { required: true }),
       f("stage", "Stage", "select", { options: ["Idea", "Research", "Building", "Launched", "Scaling", "Archived"], required: true }),
@@ -16,7 +16,7 @@ export const entities = {
     ],
   },
   transactions: {
-    title: "Revenue & expenses", one: "transaction", order: "date DESC, id DESC",
+    title: "Transactions", one: "transaction", order: "date DESC, id DESC",
     note: "Money actually received or spent. Profit and loss is calculated from these records only.",
     fields: [
       f("date", "Date", "date", { required: true }),
@@ -28,7 +28,7 @@ export const entities = {
     ],
   },
   subscriptions: {
-    title: "MRR & ARR", one: "subscription", order: "start_date DESC, id DESC",
+    title: "Subscriptions", one: "subscription", order: "start_date DESC, id DESC",
     note: "Recurring contracts. Enter the monthly value (annual contracts: divide by 12). Does not create revenue entries.",
     fields: [
       f("customer", "Customer", "text", { required: true }),
@@ -39,7 +39,7 @@ export const entities = {
     ],
   },
   goals: {
-    title: "Financial goals", one: "goal", order: "due_date IS NULL, due_date",
+    title: "Goals", one: "goal", order: "due_date IS NULL, due_date",
     note: "MRR and profit goals track your records automatically. Custom goals use the current value you type.",
     fields: [
       f("title", "Goal", "text", { required: true }),
@@ -71,7 +71,7 @@ export const entities = {
     ],
   },
   ideas: {
-    title: "Idea database", one: "idea", order: "score DESC, id DESC",
+    title: "Ideas", one: "idea", order: "score DESC, id DESC",
     fields: [
       f("name", "Idea", "text", { required: true }),
       f("status", "Status", "select", { options: ["new", "researching", "validating", "parked", "rejected"], required: true }),
@@ -82,7 +82,7 @@ export const entities = {
     ],
   },
   leads: {
-    title: "Pipeline", one: "lead", order: "stage IN ('won','lost'), next_date IS NULL, next_date",
+    title: "Leads", one: "lead", order: "stage IN ('won','lost'), next_date IS NULL, next_date",
     fields: [
       f("name", "Contact", "text", { required: true }),
       f("company", "Company", "text"),
@@ -94,7 +94,7 @@ export const entities = {
     ],
   },
   decisions: {
-    title: "Decision journal", one: "decision", order: "date DESC, id DESC",
+    title: "Decisions", one: "decision", order: "date DESC, id DESC",
     fields: [
       f("date", "Date", "date", { required: true }),
       f("title", "Decision", "text", { required: true }),
@@ -163,7 +163,7 @@ export const entities = {
   },
   activities: {
     title: "Activities", one: "activity", order: "status = 'done', date DESC, id DESC",
-    note: "Planned activities that are due appear as follow-ups on the CRM page and the dashboard.",
+    note: "Planned activities show up in Today on their day.",
     fields: [
       f("date", "Date", "date", { required: true }),
       f("kind", "Type", "select", { options: ["call", "email", "meeting", "note", "follow-up"], required: true }),

@@ -18,7 +18,7 @@ npm start
 
 Open http://localhost:4400, or double-click `start.cmd`.
 
-Demonstration data (separate database, marked with a banner, port 4401):
+Demonstration data (separate database, marked at the top of every page, port 4401):
 
 ```powershell
 npm run demo
@@ -33,11 +33,13 @@ cd worker; npm install; npm test   # Cloudflare Worker (mocked D1 and Access)
 
 ## Appearance
 
-The interface uses translucent "glass" surfaces over a background. Use **Background** in the sidebar to upload your
-own image (any common image type, up to 30 MB). It is resized in your browser and kept in that browser's storage
-only: it is not sent to the server, saved in the database or included in exports, so each device or browser
-has its own. **Reset** returns to the default. Panels are made more opaque and the image is dimmed or lightened to
-keep text readable. If your system asks for reduced transparency, the surfaces become solid.
+Three panes: the areas, a list, and what is open. Click a line and it opens beside the list. On a phone you see one
+pane at a time.
+
+*Settings → Appearance* has the light and dark theme (it follows your system until you choose) and a **background
+picture** for the sidebar: any common image type, up to 30 MB. The picture is made smaller in your browser and kept in
+that browser's storage only. It is not sent to the server, saved in the database or included in exports, so each
+device or browser has its own.
 
 ## Your data
 
@@ -49,51 +51,54 @@ keep text readable. If your system asks for reduced transparency, the surfaces b
 - To move existing data: stop the app, copy the whole data folder, point `FOUNDER_OS_DATA` at the copy, check your
   records, and only then delete the original.
 - A daily copy is made in `backups\` at start-up (30 kept). These are on the same disk: also use
-  **Backup and export → Download JSON** and keep that file somewhere else.
+  *Settings → Backup and export → Download JSON* and keep that file somewhere else.
 - Your records are not encrypted. Anyone using your Windows account can read them. Keys of connected services are
   encrypted in the database with `secret.key`, a file beside it (see `docs/integrations.md`).
 
 ## How the numbers work
 
-- **MRR**: sum of the monthly value of subscriptions active today. **ARR** = MRR × 12.
-- **Revenue, expenses, profit**: only from records under *Revenue & expenses* (cash basis).
+- **Subscriptions a month (MRR)**: sum of the monthly value of subscriptions active today. A year is that times 12.
+- **Revenue, expenses, profit**: only from the records under *Money → Transactions* (cash basis).
   Subscriptions never create revenue automatically, so enter money when it actually arrives.
 - One currency (euro). Convert other currencies before entering them.
 - Amounts are stored as whole cents. Not an accounting or tax system.
 
 ## CRM
 
-Four modules, all in the sidebar: **Companies**, **Contacts**, **Deals**, **Activities**, plus a **CRM** page that
-brings them together.
-
-- **CRM page**: open deals and pipeline value, weighted forecast, deals won this year, win rate; follow-ups that are
-  due (with a *Done* button); a board of open deals by stage (change a deal's stage with its drop-down); open deals
-  that have gone quiet (no completed activity for 14 days); recently closed deals.
-- **Activities**: calls, emails, meetings and notes, either *done* or *planned*. A planned activity dated today or
-  earlier is a follow-up. Open a contact or deal to see its history and log a new activity.
-- **Money**: monthly and one-off deal values are kept apart, never added together. The weighted forecast uses the
+- **Today**: every follow-up, task, next step, milestone, expected close and decision to review, by date. Late ones come
+  first. *Mark done* opens the next line, and *Undo* takes it back.
+- **Deals**: a list by stage, or a board. Each deal shows its next step, or how long it has been quiet (no completed
+  activity for 14 days). Open a deal to see the person, the history and what comes next.
+- **Moving deals**: click a stage on the deal's page, or drag its card on the board. While you drag, **Won** and **Lost**
+  appear at the bottom. On touch screens, drag the dots on the card. A closed deal gets today as its close date, and
+  reopening it clears the date.
+- **Amounts**: monthly and one-off deal values are kept apart, never added together. The weighted forecast uses the
   deal's own probability, or the stage default (lead 10%, qualified 25%, proposal 50%, negotiation 75%). These
-  defaults are guesses, not measured win rates. A won deal does not create MRR or revenue; enter those yourself.
-- **Moving deals**: drag a deal card to another stage with the mouse or a pen. While dragging, **Won** and **Lost**
-  drop zones appear at the bottom (a deal moved there gets today's close date if it has none). On touch screens,
-  drag the grip (the dots) on the card. Every card also has a stage drop-down, which is the keyboard route.
-- **Search**: press Ctrl+K (Cmd+K on a Mac) or use *Search* in the sidebar to find any company, contact, deal, task,
-  business or activity by name or email, move with the arrow keys and press Enter to open it.
-- **Contacts**: one email per contact (case-insensitive). *Outreach = do not contact* marks someone who opted out.
-  Deleting a contact also deletes the activities logged against them (for erasure requests); deleting a company
-  keeps its contacts and deals and clears the link.
-- **Import**: *Contacts → Import CSV* takes a header row and the columns Name, Company, Role, Email, Phone, Source,
-  Outreach, Note (comma or semicolon separated). Unknown company names are created, existing emails are skipped, and
-  one invalid row cancels the whole import. A backup is saved first.
-- The older **Pipeline** module is a plain prospect list and is unchanged. It is separate from Deals.
-- No email sending or syncing. Nothing leaves this computer unless you connect a service under *Integrations*. Email
-  and phone are stored as plain text.
+  defaults are guesses, not measured win rates. A won deal does not create a subscription or revenue; enter those
+  yourself.
+- **Activities**: calls, emails, meetings and notes, either *done* or *planned*. Write what happened on the page of a
+  deal or a person, and it is added to their history.
+- **Contacts**: one email per contact (case-insensitive). With your app connected, a contact also shows whether they are
+  using it now. *Outreach = do not contact* marks someone who opted out. Deleting a contact also deletes the
+  activities logged against them (for erasure requests); deleting a company keeps its contacts and deals and clears
+  the link.
+- **Leads**: a plain list of prospects, separate from deals.
+- **Businesses**: choose one in the sidebar to see only its records and figures.
+- **Search**: Ctrl+K (Cmd+K on a Mac) finds any company, contact, deal, task or other record by name or email. Move with
+  the arrow keys and press Enter to open it. The arrow keys also move through every list.
+- **Import**: *Companies → Contacts → Import CSV* takes a header row and the columns Name, Company, Role, Email, Phone,
+  Source, Outreach, Note (comma or semicolon separated). Unknown company names are created, existing emails are
+  skipped, and one invalid row cancels the whole import. A backup is saved first.
+- No email sending or syncing: *Email* opens your mail program. Nothing leaves this computer unless you connect a service
+  under *Integrations*. Email and phone are stored as plain text.
 
 ## Your app and integrations
 
-- **Live**: who is using your app now, users, sign-ups, revenue and recent events, plus figures from connected
-  services. *Connect your app* gives you a prompt for Claude Code, Codex, Cursor or another tool. It builds a private,
-  read-only endpoint in your app; you then enter its address and key.
+- **Apps**: who is using your app now, users, sign-ups, revenue and recent events, plus figures from connected
+  services. *Connect your app* gives you a prompt for Claude Code, Codex, Cursor or another tool. It builds a private
+  endpoint in your app; you then enter its address and key. Connect several apps to see them together.
+- **Managing**: with a second key, run the actions your app allows from the page of a person or an app, such as
+  suspending a user or turning on maintenance mode, in one app or several at once.
 - **Integrations**: 30 services to read figures from (Stripe, Polar, PostHog, Plausible, Clerk, GitHub, Vercel, Sentry,
   HubSpot, Cal.com and others), 14 places to send events to (Zapier, Make, n8n, Pipedream, IFTTT, Slack, Discord,
   Telegram, Teams and others), and keys that let other tools add records.
@@ -121,6 +126,8 @@ authentication first.
 ## Extending
 
 `public/schema.js` defines every module: add a field there and the database column, form, table and export
-follow. Calculations are in `public/metrics.js`, storage in `src/db.js`, routes in `src/app.js`. To add a service,
-describe it in `public/integrations.js` and write its request in `src/connectors.js`.
+follow. Calculations are in `public/metrics.js`, storage in `src/db.js`, routes in `src/app.js`. The interface is
+`public/app.js` (the panes, Today, search, settings), `public/records.js` (records, the board, money),
+`public/connect.js` (apps and integrations) and `public/ui.js` (shared parts). To add a service, describe it in
+`public/integrations.js` and write its request in `src/connectors.js`.
 Renaming or changing the type of an existing field needs a manual migration.

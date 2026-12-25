@@ -43,8 +43,8 @@ npx wrangler d1 create founder-os --jurisdiction=eu
 5. To use integrations, set the key that encrypts stored service keys:
    `node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx wrangler secret put SECRETS_KEY`.
    Without it, everything else works but services cannot be connected. If you replace it later, connect them again.
-6. Open the Worker URL, sign in, then move your data: in the **local** app use *Backup and export → Download
-   JSON*; in the **cloud** app use *Backup and export → Restore*. Check the numbers match before you rely on it.
+6. Open the Worker URL, sign in, then move your data: in the **local** app use *Settings → Backup and export
+   → Download JSON*; in the **cloud** app use *Restore* on the same page. Check the numbers match before you rely on it.
 
 ## Operating notes
 
@@ -57,7 +57,7 @@ npx wrangler d1 create founder-os --jurisdiction=eu
 - **Queries per request:** the free plan limits queries per Worker invocation; schema setup, exports and imports use
   D1 batches, which count as one query.
 - **Integrations:** an hourly job (`triggers` in `wrangler.jsonc`) records the daily figures. With many connections it
-  can reach the free plan's limit on requests per run; the rest update when you open *Live*. Connections and keys are
+  can reach the free plan's limit on requests per run; the rest update when you open *Apps*. Connections and keys are
   not part of the JSON export, so add them again on the cloud copy.
 - **Zapier, Make and other tools sending to Founder OS:** they call `POST /api/in`, but Access stops them first. In
   Zero Trust, add a second self-hosted application for the same hostname with the path `api/in` and a policy with the

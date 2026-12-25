@@ -11,7 +11,8 @@ const hook = (help) => ({ name: "url", label: "Webhook URL", secret: true, help 
 export const sources = {
   app: {
     name: "Your app", category: "Your app", gives: "Users, who is on now, sign-ups, revenue, recent events",
-    fields: [field("url", "Endpoint address", { placeholder: "https://your-app.com/api/founder-os" }), key("Key", "The value of FOUNDER_OS_KEY in your app.")],
+    fields: [field("url", "Endpoint address", { placeholder: "https://your-app.com/api/founder-os" }), key("Key", "The value of FOUNDER_OS_KEY in your app."),
+      { ...key("Management key", "The value of FOUNDER_OS_MANAGE_KEY. Leave empty to only read."), name: "manage_key", optional: true }],
   },
 
   stripe: { name: "Stripe", category: "Payments", gives: "MRR and active subscriptions", fields: [key("Restricted key", "Create a restricted key with read access to Subscriptions only. Do not use your full secret key.")] },
@@ -84,8 +85,31 @@ export const eventTypes = {
 
 export const promptTools = { "Claude Code": "CLAUDE.md", Codex: "AGENTS.md", Cursor: "the project rules", "Other AI tools": "any project instructions" };
 
+const managing = `
+MANAGING
+Also accept POST on the same address, so I can run a few safe actions from Founder OS.
+- POST uses a second key: "Authorization: Bearer <key>" compared with FOUNDER_OS_MANAGE_KEY, with the same rules as above. Generate it separately and store it the same way. The read key must never work for POST, nor this key for GET.
+- Request: { "version": 1, "action": "user.suspend", "person_id": "<id from people, or null>", "input": { "days": 7 }, "request_id": "<UUID>" }
+- Success: 200 { "ok": true, "message": "Suspended." }. Refused: 400, 404 or 409 with { "error": "<short reason I may see>" }.
+- When FOUNDER_OS_MANAGE_KEY is configured, add to the GET response the actions this app supports:
+  "actions": [
+    { "id": "user.change_plan", "label": "Change plan", "target": "person", "description": "", "danger": false,
+      "fields": [{ "name": "plan", "label": "New plan", "type": "select", "options": ["free", "pro"] }] },
+    { "id": "app.maintenance_on", "label": "Turn on maintenance mode", "target": "app", "danger": true, "fields": [] }
+  ]
+  target is "person" or "app". Field types are text, number and select. Set "danger" for anything that stops someone using the app.
+  Every person needs a stable "id". Optionally give a person "actions": ["user.suspend"] to list only what applies to them now.
+- Good candidates, only where this app already has the concept: suspend and restore a user, change plan without charging, extend a trial, resend a verification email, maintenance mode, an announcement. List the ones you propose and wait for my approval before writing them.
+- Never offer: deleting users or data, charging or refunding money, reading or setting passwords, signing in as a user, changing administrator rights, running queries or commands.
+- Keep a fixed list of actions in the code and refuse everything else. Validate person_id and every input on the server. Refuse to act on administrator accounts.
+- Call the same functions the app itself uses for each change, so that permissions, emails and billing stay consistent. Do not write to the tables directly when such a function exists.
+- Store each request_id with its result for at least 24 hours. The same request_id again returns the stored result and changes nothing.
+- Write an audit entry for each request: time, action, person id, result, and "Founder OS" as the actor. Never log the keys.
+- Limit POST to 30 requests a minute.
+`;
+
 /** The prompt a founder pastes into a coding agent opened in their own app. */
-export const connectPrompt = (tool) => `Add a private, read-only status endpoint to this app so my CRM (Founder OS) can show live figures from it.
+export const connectPrompt = (tool, manage = false) => `Add a private status endpoint to this app so my CRM (Founder OS) can show live figures from it${manage ? " and manage it" : ". It is read-only"}.
 
 First read ${promptTools[tool]} if present, then find out how this app does routing, database access, sessions, billing and tests. Follow those conventions and add no new dependency unless there is no alternative.
 
@@ -95,7 +119,7 @@ GET /api/founder-os (if this app's routes live elsewhere, use the closest equiva
 ACCESS
 - Require the header "Authorization: Bearer <key>". Compare it with the environment variable FOUNDER_OS_KEY using a constant-time comparison.
 - Missing or wrong key: 401 and no detail. FOUNDER_OS_KEY not set or shorter than 32 characters: 503. Never fall back to open access.
-- GET only. It must not change anything except the last-seen time described below.
+- GET must not change anything except the last-seen time described below.${manage ? "" : " Accept no other method."}
 - Send "Cache-Control: no-store". Do not add CORS headers: the caller is a server.
 - If this app has rate limiting, apply it (60 requests a minute is enough). If middleware requires a signed-in user, exempt this exact path only.
 
@@ -135,8 +159,8 @@ PRIVACY AND SPEED
 
 KEY
 Generate the key with a cryptographically secure generator (32 random bytes as hex) and put it in the local, git-ignored environment file as FOUNDER_OS_KEY. Add only the name, without a value, to the example environment file. Never commit the key, log it or print it in the chat: tell me which file it is in.
-
+${manage ? managing : ""}
 TESTS
-Cover: no key, wrong key, key not configured, correct key, the shape of the response, and that no sensitive field is included.
+Cover: no key, wrong key, key not configured, correct key, the shape of the response, and that no sensitive field is included.${manage ? " For POST also: the read key is refused, an unknown action, a wrong input, a protected account, the same request_id twice changes things once, and an audit entry is written." : ""}
 
-Do not deploy. When finished, tell me: the files you changed, any migration to run, the full address to enter in Founder OS, and that I must add FOUNDER_OS_KEY to my hosting provider and deploy.`;
+Do not deploy. When finished, tell me: the files you changed, any migration to run, the full address to enter in Founder OS, and that I must add FOUNDER_OS_KEY${manage ? " and FOUNDER_OS_MANAGE_KEY" : ""} to my hosting provider and deploy.`;
